@@ -1,0 +1,49 @@
+# Dependencies and build outputs
+node_modules/
+dist/
+dist-electron/
+release/
+out/
+*.log
+npm-debug.log*
+
+# Secrets and local configuration (never commit)
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.crt
+*.cer
+secrets/
+secrets.*
+credentials/
+credentials.*
+*.local
+
+# Local application data (vault, integrations, journal, settings)
+data/
+*.sqlite
+*.sqlite3
+*.db
+integrations.json
+activity.json
+settings.json
+
+# QA and temporary files
+qa-*/
+.tmp/
+tmp/
+
+# Tooling, OS and editor files
+.freebuff/
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Generated icon sizes
+build/icon-*.png
