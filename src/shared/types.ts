@@ -227,6 +227,93 @@ export interface DiscordBotData {
   inviteUrl: string;
 }
 
+export interface DiscordChannel {
+  id: string;
+  name: string;
+  /** Type Discord : 0 texte, 2 vocal, 4 catégorie, 5 annonces, 13 conférence, 15 forum. */
+  type: number;
+  parentId?: string;
+  position: number;
+}
+
+export interface DiscordRole {
+  id: string;
+  name: string;
+  color: number;
+  position: number;
+  managed: boolean;
+  hoist: boolean;
+  mentionable: boolean;
+  /** Champ permissions Discord (entier 64 bits en décimal, sous forme de texte). */
+  permissions: string;
+  /** Rôle @everyone ou géré par une intégration : ni suppression ni attribution manuelle. */
+  locked: boolean;
+}
+
+export interface DiscordMember {
+  id: string;
+  username: string;
+  displayName: string;
+  avatarUrl?: string;
+  nickname?: string;
+  roleIds: string[];
+  joinedAt?: string;
+  bot?: boolean;
+  timeoutUntil?: string;
+}
+
+export interface DiscordBan {
+  userId: string;
+  username: string;
+  avatarUrl?: string;
+  reason?: string;
+}
+
+export interface DiscordGuildDetail {
+  guild: {
+    id: string;
+    name: string;
+    iconUrl?: string;
+    memberCount?: number;
+  };
+  channels: DiscordChannel[];
+  roles: DiscordRole[];
+  members: DiscordMember[];
+  membersWarning?: string;
+  bans: DiscordBan[];
+  bansWarning?: string;
+}
+
+export interface DiscordMessage {
+  id: string;
+  authorName: string;
+  authorAvatarUrl?: string;
+  bot: boolean;
+  content: string;
+  timestamp: string;
+  edited: boolean;
+  pinned: boolean;
+  attachments: number;
+  embeds: number;
+}
+
+export interface DiscordInvite {
+  code: string;
+  url: string;
+  inviterName?: string;
+  uses?: number;
+  maxUses?: number;
+  temporary?: boolean;
+  expiresAt?: string;
+}
+
+export interface DiscordCommand {
+  id: string;
+  name: string;
+  description: string;
+  optionsCount: number;
+}
+
 export interface DiscordWebhookData {
   kind: 'discord_webhook';
   id: string;

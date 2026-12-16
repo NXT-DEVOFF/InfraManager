@@ -14,21 +14,12 @@ import {
   safeNumber,
   safeString,
 } from '../http';
+import { discordApiRequest } from '../discordApi';
+import { discordBotAction } from '../discordControl';
 import type { Adapter, AdapterAction, AdapterOverview, AdapterTest } from './types';
 
-const DISCORD_API = (process.env.INFRAMANAGER_DISCORD_API_BASE ?? '').trim().replace(/\/+$/, '') || 'https://discord.com/api/v10';
-
 async function discordBotRequest(integration: IntegrationRecord, path: string): Promise<unknown> {
-  const token = requireSecret(integration, 'token', 'Le jeton du bot Discord');
-  const response = await request(`${DISCORD_API}${path}`, {
-    headers: {
-      Authorization: `Bot ${token}`,
-      Accept: 'application/json',
-    },
-    timeoutMs: 15000,
-  });
-  ensureOk(response, 'API Discord');
-  return parseJson<unknown>(response);
+  return discordApiRequest(integration, path);
 }
 
 function botIdentity(raw: unknown): DiscordBotData['bot'] {
@@ -181,6 +172,7 @@ export const discordBotAdapter: Adapter = {
   kind: 'discord_bot',
   test: botTest,
   overview: botOverview,
+  action: discordBotAction,
 };
 
 export const discordWebhookAdapter: Adapter = {
