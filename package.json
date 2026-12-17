@@ -14,7 +14,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
     "build": "npm run build:web && npm run build:electron && electron-builder --win nsis portable",
     "start": "npm run build:electron && electron .",
-    "icons": "node scripts/make-icons.mjs"
+    "icons": "node scripts/make-icons.mjs",
+    "branding": "node scripts/make-branding.mjs"
   },
   "dependencies": {
     "ssh2": "^1.17.0",
