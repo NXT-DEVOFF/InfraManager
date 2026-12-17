@@ -278,7 +278,7 @@ export function DiscordBotDetail({ integration, data, onRefresh }: DetailProps<D
           />
         ) : (
           <>
-            <p className="guilds-hint">Choisissez un serveur pour piloter ses salons, rôles, membres, invitations et messages.</p>
+            <p className="guilds-hint">Choisissez un serveur pour piloter ses salons (limite d’utilisateurs et permissions incluses), rôles, membres, invitations et messages.</p>
             <div className="guild-grid">
               {data.guilds.map((guild) => {
                 const active = guild.id === selectedGuildId;
@@ -544,9 +544,10 @@ export function DiscordBotDetail({ integration, data, onRefresh }: DetailProps<D
       <div className="detail-note">
         <ShieldCheck size={15} />
         <p>
-          InfraManager utilise l’API REST Discord avec le jeton du bot pour lire les serveurs et piloter les salons, messages, rôles, membres, invitations,
-          commandes et le profil. Chaque action est inscrite dans le journal d’activité, et dans le journal d’audit Discord quand l’action le permet. Le jeton
-          reste chiffré localement et n’est jamais affiché.
+          InfraManager utilise l’API REST Discord avec le jeton du bot pour lire les serveurs et piloter les salons (y compris la limite d’utilisateurs et les
+          permissions des salons vocaux), les messages, les rôles, les membres (dont le déplacement entre salons vocaux), les invitations, les commandes et le
+          profil. Chaque action est inscrite dans le journal d’activité, et dans le journal d’audit Discord quand l’action le permet. Le jeton reste chiffré
+          localement et n’est jamais affiché.
         </p>
       </div>
     </div>

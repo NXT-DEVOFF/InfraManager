@@ -227,6 +227,17 @@ export interface DiscordBotData {
   inviteUrl: string;
 }
 
+export interface DiscordPermissionOverwrite {
+  /** Identifiant du rôle ou du membre. */
+  id: string;
+  /** 0 = rôle, 1 = membre. */
+  type: 0 | 1;
+  /** Permissions autorisées (entier 64 bits en décimal, sous forme de texte). */
+  allow: string;
+  /** Permissions refusées (entier 64 bits en décimal, sous forme de texte). */
+  deny: string;
+}
+
 export interface DiscordChannel {
   id: string;
   name: string;
@@ -234,6 +245,22 @@ export interface DiscordChannel {
   type: number;
   parentId?: string;
   position: number;
+  /** Limite d’utilisateurs d’un salon vocal (0 = illimitée). */
+  userLimit: number;
+  /** Règles de permissions spéciales du salon pour des rôles ou des membres. */
+  overwrites: DiscordPermissionOverwrite[];
+}
+
+export interface DiscordVoiceState {
+  connected: boolean;
+  channelId?: string;
+  selfMute?: boolean;
+  selfDeaf?: boolean;
+  selfStream?: boolean;
+  selfVideo?: boolean;
+  suppress?: boolean;
+  mute?: boolean;
+  deaf?: boolean;
 }
 
 export interface DiscordRole {

@@ -14,6 +14,7 @@ import {
   Radio,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   Ticket,
   Trash2,
   UserCog,
@@ -71,7 +72,7 @@ export function DiscordGuildPanel({ integrationId, guild, botId, onGuildLeft }: 
   const [tab, setTab] = useState<GuildTab>('channels');
   const [busy, setBusy] = useState<string | null>(null);
   const [iconFailed, setIconFailed] = useState(false);
-  const [channelModal, setChannelModal] = useState<{ channelId: string; tab: 'messages' | 'invites' } | null>(null);
+  const [channelModal, setChannelModal] = useState<{ channelId: string; tab: 'messages' | 'invites' | 'settings' } | null>(null);
   const [memberModalId, setMemberModalId] = useState<string | null>(null);
   const [roleModalId, setRoleModalId] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
@@ -428,6 +429,15 @@ export function DiscordGuildPanel({ integrationId, guild, botId, onGuildLeft }: 
                             <button
                               type="button"
                               className="table-action-btn"
+                              title="Permissions de la catégorie"
+                              aria-label={`Permissions de la catégorie ${group.category.name}`}
+                              onClick={() => setChannelModal({ channelId: group.category!.id, tab: 'settings' })}
+                            >
+                              <ShieldCheck size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              className="table-action-btn"
                               title="Renommer la catégorie"
                               aria-label={`Renommer la catégorie ${group.category.name}`}
                               onClick={() => startRename(group.category as DiscordChannel)}
@@ -466,6 +476,14 @@ export function DiscordGuildPanel({ integrationId, guild, botId, onGuildLeft }: 
                             <>
                               <div className="dg-row-main">
                                 <span className="dg-row-name">{channel.type === 2 ? channel.name : `#${channel.name}`}</span>
+                                {channel.type === 2 ? (
+                                  <Badge tone="muted">{channel.userLimit > 0 ? `${channel.userLimit} max` : 'Sans limite'}</Badge>
+                                ) : null}
+                                {channel.overwrites.length > 0 ? (
+                                  <Badge tone="neutral">
+                                    {channel.overwrites.length} règle{channel.overwrites.length > 1 ? 's' : ''}
+                                  </Badge>
+                                ) : null}
                                 {channel.type !== 0 && channel.type !== 2 ? <Badge tone="muted">{channelTypeLabel(channel.type)}</Badge> : null}
                               </div>
                               <div className="dg-row-actions">
@@ -491,6 +509,15 @@ export function DiscordGuildPanel({ integrationId, guild, botId, onGuildLeft }: 
                                     <Ticket size={14} />
                                   </button>
                                 ) : null}
+                                <button
+                                  type="button"
+                                  className="table-action-btn"
+                                  title={channel.type === 2 || channel.type === 13 ? 'Limite et permissions du salon vocal' : 'Permissions du salon'}
+                                  aria-label={`Permissions de ${channel.name}`}
+                                  onClick={() => setChannelModal({ channelId: channel.id, tab: 'settings' })}
+                                >
+                                  <ShieldCheck size={14} />
+                                </button>
                                 <button type="button" className="table-action-btn" title="Renommer" aria-label={`Renommer ${channel.name}`} onClick={() => startRename(channel)}>
                                   <Pencil size={14} />
                                 </button>
@@ -678,7 +705,7 @@ export function DiscordGuildPanel({ integrationId, guild, botId, onGuildLeft }: 
                       })}
                     </ul>
                   )}
-                  <p className="dg-footnote">Jusqu’à 500 membres sont chargés via l’API Discord (100 par page). Cliquez sur « Gérer » pour les rôles, le pseudo et la modération.</p>
+                  <p className="dg-footnote">Jusqu’à 500 membres sont chargés via l’API Discord (100 par page). Cliquez sur « Gérer » pour les rôles, le pseudo, le déplacement entre salons vocaux et la modération.</p>
                 </>
               )}
             </div>
@@ -719,13 +746,17 @@ export function DiscordGuildPanel({ integrationId, guild, botId, onGuildLeft }: 
         </>
       ) : null}
 
-      {openedChannel && channelModal ? (
+      {openedChannel && channelModal && detail ? (
         <DiscordChannelModal
           integrationId={integrationId}
+          guildId={guild.id}
           guildName={guild.name}
           channel={openedChannel}
+          roles={detail.roles}
+          members={detail.members}
           initialTab={channelModal.tab}
           onClose={() => setChannelModal(null)}
+          onChanged={() => { void loadDetail(true); }}
         />
       ) : null}
 
@@ -740,12 +771,13 @@ export function DiscordGuildPanel({ integrationId, guild, botId, onGuildLeft }: 
         />
       ) : null}
 
-      {selectedMember ? (
+      {selectedMember && detail ? (
         <DiscordMemberModal
           integrationId={integrationId}
           guildId={guild.id}
           guildName={guild.name}
-          roles={detail?.roles ?? []}
+          roles={detail.roles}
+          channels={detail.channels}
           member={selectedMember}
           isSelf={selectedMember.id === botId}
           onClose={() => setMemberModalId(null)}

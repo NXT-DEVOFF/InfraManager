@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Copy,
   Hash,
@@ -6,17 +6,27 @@ import {
   Link2,
   MessageSquare,
   Paperclip,
+  Pencil,
   Pin,
   Plus,
   RefreshCw,
+  Save,
   Send,
   ShieldCheck,
   Ticket,
   Trash2,
   Volume2,
 } from 'lucide-react';
-import type { DiscordChannel, DiscordInvite, DiscordMessage } from '../../shared/types';
-import { botAction, discordError, isTextChannel } from '../lib/discord';
+import type {
+  DiscordChannel,
+  DiscordInvite,
+  DiscordMember,
+  DiscordMessage,
+  DiscordPermissionOverwrite,
+  DiscordRole,
+} from '../../shared/types';
+import { channelPermissionDefs } from '../../shared/discordPermissions';
+import { botAction, discordError, isTextChannel, roleColorHex, supportsInvites } from '../lib/discord';
 import { kindStyle } from '../catalog';
 import { formatDateTime } from '../lib/format';
 import { useConfirm } from './Confirm';
@@ -25,19 +35,32 @@ import { Modal, ModalCloseButton } from './Modal';
 import { useToast } from './Toast';
 import { Badge, EmptyBlock, InlineNotice, Spinner } from './ui';
 
+type ChannelTab = 'messages' | 'invites' | 'settings';
+
 interface DiscordChannelModalProps {
   integrationId: string;
+  guildId: string;
   guildName: string;
   channel: DiscordChannel;
-  initialTab: 'messages' | 'invites';
+  roles: DiscordRole[];
+  members: DiscordMember[];
+  initialTab: ChannelTab;
   onClose: () => void;
+  onChanged?: () => void;
 }
 
-export function DiscordChannelModal({ integrationId, guildName, channel, initialTab, onClose }: DiscordChannelModalProps) {
+export function DiscordChannelModal({ integrationId, guildId, guildName, channel, roles, members, initialTab, onClose, onChanged }: DiscordChannelModalProps) {
   const confirm = useConfirm();
   const pushToast = useToast();
-  const textChannel = isTextChannel(channel.type);
-  const [tab, setTab] = useState<'messages' | 'invites'>(textChannel ? initialTab : 'invites');
+  const [current, setCurrent] = useState<DiscordChannel>(channel);
+  const textChannel = isTextChannel(current.type);
+  const isVoice = current.type === 2 || current.type === 13;
+  const canInvite = supportsInvites(current.type);
+  const [tab, setTab] = useState<ChannelTab>(() => {
+    if (initialTab === 'messages' && !textChannel) return canInvite ? 'invites' : 'settings';
+    if (initialTab === 'invites' && !canInvite) return 'settings';
+    return initialTab;
+  });
 
   const [messages, setMessages] = useState<DiscordMessage[] | null>(null);
   const [msgLoading, setMsgLoading] = useState(false);
@@ -53,6 +76,23 @@ export function DiscordChannelModal({ integrationId, guildName, channel, initial
   const [creatingInvite, setCreatingInvite] = useState(false);
   const [createdInvite, setCreatedInvite] = useState<DiscordInvite | null>(null);
   const [deletingInvite, setDeletingInvite] = useState<string | null>(null);
+
+  const [limitInput, setLimitInput] = useState(String(channel.userLimit ?? 0));
+  const [limitBusy, setLimitBusy] = useState(false);
+  const [limitError, setLimitError] = useState('');
+  const [newTarget, setNewTarget] = useState('');
+  const [editingPerm, setEditingPerm] = useState<{ targetId: string; targetType: 0 | 1; allow: bigint; deny: bigint } | null>(null);
+  const [permBusy, setPermBusy] = useState<string | null>(null);
+  const [permError, setPermError] = useState('');
+  const permDefs = useMemo(() => channelPermissionDefs(current.type), [current.type]);
+  const rolesById = useMemo(() => new Map(roles.map((role) => [role.id, role])), [roles]);
+  const membersById = useMemo(() => new Map(members.map((member) => [member.id, member])), [members]);
+  const overwrites = current.overwrites ?? [];
+
+  useEffect(() => {
+    setCurrent(channel);
+    setLimitInput(String(channel.userLimit ?? 0));
+  }, [channel]);
 
   const loadMessages = useCallback(async () => {
     setMsgLoading(true);
@@ -182,32 +222,195 @@ export function DiscordChannelModal({ integrationId, guildName, channel, initial
     }
   };
 
+  const parseBits = (raw: string): bigint => {
+    try {
+      const value = BigInt(raw || '0');
+      return value > 0n ? value : 0n;
+    } catch {
+      return 0n;
+    }
+  };
+
+  const countBits = (value: bigint): number => {
+    let count = 0;
+    let rest = value;
+    while (rest > 0n) {
+      count += Number(rest & 1n);
+      rest >>= 1n;
+    }
+    return count;
+  };
+
+  const nameForTarget = (type: 0 | 1, id: string): string => {
+    if (type === 0) return id === guildId ? '@everyone' : rolesById.get(id)?.name ?? `Rôle ${id}`;
+    return membersById.get(id)?.displayName ?? `Membre ${id}`;
+  };
+
+  const describeOverwrite = (overwrite: DiscordPermissionOverwrite): string => {
+    const allowCount = countBits(parseBits(overwrite.allow));
+    const denyCount = countBits(parseBits(overwrite.deny));
+    const parts: string[] = [];
+    if (allowCount > 0) parts.push(`${allowCount} autorisée${allowCount > 1 ? 's' : ''}`);
+    if (denyCount > 0) parts.push(`${denyCount} refusée${denyCount > 1 ? 's' : ''}`);
+    return parts.length > 0 ? parts.join(' · ') : 'Aucune permission spéciale';
+  };
+
+  const overwriteTitle = (overwrite: DiscordPermissionOverwrite): string => {
+    const allow = parseBits(overwrite.allow);
+    const deny = parseBits(overwrite.deny);
+    const allowLabels = permDefs.filter((def) => (allow & def.bit) === def.bit).map((def) => def.label);
+    const denyLabels = permDefs.filter((def) => (deny & def.bit) === def.bit).map((def) => def.label);
+    const lines: string[] = [];
+    if (allowLabels.length > 0) lines.push(`Autorisé : ${allowLabels.join(', ')}`);
+    if (denyLabels.length > 0) lines.push(`Refusé : ${denyLabels.join(', ')}`);
+    return lines.length > 0 ? lines.join('\n') : 'Aucune permission spéciale';
+  };
+
+  const saveLimit = async () => {
+    if (limitBusy) return;
+    const rawValue = limitInput.trim();
+    const maxLimit = current.type === 13 ? 10000 : 99;
+    const value = rawValue === '' ? Number.NaN : Number(rawValue);
+    if (!Number.isInteger(value) || value < 0 || value > maxLimit) {
+      setLimitError(`Indiquez un nombre entier entre 0 et ${maxLimit} (0 = illimité).`);
+      return;
+    }
+    setLimitBusy(true);
+    setLimitError('');
+    try {
+      const response = await botAction<{ channel?: DiscordChannel }>(integrationId, 'bot.channel.limit', { channelId: current.id, userLimit: value });
+      if (response.data?.channel) setCurrent(response.data.channel);
+      pushToast('success', 'Limite enregistrée', response.message);
+      onChanged?.();
+    } catch (error) {
+      setLimitError(discordError(error, 'Discord a refusé la modification de la limite.'));
+    } finally {
+      setLimitBusy(false);
+    }
+  };
+
+  const startEditOverwrite = (overwrite: DiscordPermissionOverwrite) => {
+    setPermError('');
+    setEditingPerm({
+      targetId: overwrite.id,
+      targetType: overwrite.type,
+      allow: parseBits(overwrite.allow),
+      deny: parseBits(overwrite.deny),
+    });
+  };
+
+  const startNewOverwrite = () => {
+    if (!newTarget) return;
+    const [typeRaw, targetId] = newTarget.split(':');
+    const targetType: 0 | 1 = typeRaw === '1' ? 1 : 0;
+    if (!targetId) return;
+    const existing = overwrites.find((entry) => entry.id === targetId);
+    setPermError('');
+    setEditingPerm({
+      targetId,
+      targetType: existing ? existing.type : targetType,
+      allow: existing ? parseBits(existing.allow) : 0n,
+      deny: existing ? parseBits(existing.deny) : 0n,
+    });
+  };
+
+  const setPermState = (bit: bigint, state: 'inherit' | 'allow' | 'deny') => {
+    setEditingPerm((previous) => {
+      if (!previous) return previous;
+      const allow = previous.allow & ~bit;
+      const deny = previous.deny & ~bit;
+      if (state === 'allow') return { ...previous, allow: allow | bit, deny };
+      if (state === 'deny') return { ...previous, allow, deny: deny | bit };
+      return { ...previous, allow, deny };
+    });
+  };
+
+  const saveOverwrite = async () => {
+    if (!editingPerm || permBusy) return;
+    if (editingPerm.allow === 0n && editingPerm.deny === 0n) {
+      setPermError('Choisissez au moins une permission à autoriser ou à refuser. Pour supprimer la règle, utilisez la corbeille.');
+      return;
+    }
+    setPermBusy('save');
+    setPermError('');
+    try {
+      const response = await botAction<{ channel?: DiscordChannel }>(integrationId, 'bot.channel.permission.set', {
+        channelId: current.id,
+        targetId: editingPerm.targetId,
+        targetType: editingPerm.targetType,
+        allow: editingPerm.allow.toString(),
+        deny: editingPerm.deny.toString(),
+      });
+      if (response.data?.channel) setCurrent(response.data.channel);
+      pushToast('success', 'Permissions enregistrées', response.message);
+      setEditingPerm(null);
+      onChanged?.();
+    } catch (error) {
+      setPermError(discordError(error, 'Discord a refusé la modification des permissions.'));
+    } finally {
+      setPermBusy(null);
+    }
+  };
+
+  const removeOverwrite = async (overwrite: DiscordPermissionOverwrite) => {
+    if (permBusy) return;
+    const name = nameForTarget(overwrite.type, overwrite.id);
+    const accepted = await confirm({
+      title: `Retirer la règle de ${name} ?`,
+      message: 'Ce rôle ou ce membre suivra de nouveau les permissions du serveur pour ce salon.',
+      confirmLabel: 'Retirer la règle',
+      tone: 'danger',
+    });
+    if (!accepted) return;
+    setPermBusy(`delete:${overwrite.id}`);
+    setPermError('');
+    try {
+      const response = await botAction<{ channel?: DiscordChannel }>(integrationId, 'bot.channel.permission.delete', {
+        channelId: current.id,
+        targetId: overwrite.id,
+      });
+      if (response.data?.channel) setCurrent(response.data.channel);
+      pushToast('success', 'Règle retirée', response.message);
+      if (editingPerm?.targetId === overwrite.id) setEditingPerm(null);
+      onChanged?.();
+    } catch (error) {
+      pushToast('error', 'Suppression impossible', discordError(error, 'Discord a refusé la suppression de la règle.'));
+    } finally {
+      setPermBusy(null);
+    }
+  };
+
   return (
     <Modal onClose={onClose} size="lg" labelledBy="dc-title">
       <div className="modal-header">
         <span className="kind-icon kind-icon-lg" style={kindStyle('#E5484D')}>
-          {channel.type === 2 ? <Volume2 size={22} strokeWidth={1.9} /> : <Hash size={22} strokeWidth={1.9} />}
+          {current.type === 2 || current.type === 13 ? <Volume2 size={22} strokeWidth={1.9} /> : <Hash size={22} strokeWidth={1.9} />}
         </span>
         <div className="grow">
           <div className="modal-eyebrow">Salon · {guildName}</div>
-          <h2 id="dc-title" className="modal-title">{channel.type === 2 ? channel.name : `#${channel.name}`}</h2>
+          <h2 id="dc-title" className="modal-title">{current.type === 2 || current.type === 13 ? current.name : `#${current.name}`}</h2>
         </div>
         <ModalCloseButton onClose={onClose} />
       </div>
 
       <div className="modal-scroll">
-        {textChannel ? (
-          <div className="dg-tabs dg-tabs-modal" role="tablist" aria-label="Contenu du salon">
+        <div className="dg-tabs dg-tabs-modal" role="tablist" aria-label="Contenu du salon">
+          {textChannel ? (
             <button type="button" role="tab" aria-selected={tab === 'messages'} className={`dg-tab ${tab === 'messages' ? 'is-active' : ''}`.trim()} onClick={() => setTab('messages')}>
               <MessageSquare size={14} /> Messages
             </button>
+          ) : null}
+          {canInvite ? (
             <button type="button" role="tab" aria-selected={tab === 'invites'} className={`dg-tab ${tab === 'invites' ? 'is-active' : ''}`.trim()} onClick={() => setTab('invites')}>
               <Ticket size={14} /> Invitations
             </button>
-          </div>
-        ) : null}
+          ) : null}
+          <button type="button" role="tab" aria-selected={tab === 'settings'} className={`dg-tab ${tab === 'settings' ? 'is-active' : ''}`.trim()} onClick={() => setTab('settings')}>
+            <ShieldCheck size={14} /> {isVoice ? 'Limite et permissions' : 'Permissions'}
+          </button>
+        </div>
 
-        {tab === 'messages' ? (
+        {tab === 'messages' && textChannel ? (
           <>
             {msgError ? (
               <InlineNotice
@@ -310,7 +513,7 @@ export function DiscordChannelModal({ integrationId, guildName, channel, initial
               </>
             )}
           </>
-        ) : (
+        ) : tab === 'invites' && canInvite ? (
           <>
             <form className="dg-create dg-create-invite" onSubmit={createInvite}>
               <div className="form-field dg-fixed">
@@ -424,12 +627,203 @@ export function DiscordChannelModal({ integrationId, guildName, channel, initial
               </ul>
             )}
           </>
-        )}
+        ) : tab === 'settings' ? (
+          <>
+            {isVoice ? (
+              <section className="dm-section">
+                <h3>Limite d’utilisateurs</h3>
+                <p className="dm-help">
+                  Fixez le nombre maximum de membres dans ce salon vocal. Indiquez 0 pour retirer la limite (salon illimité).
+                  {current.type === 13 ? ' La limite va de 1 à 10 000 membres pour une conférence.' : ' La limite va de 1 à 99 membres.'}
+                </p>
+                <form
+                  className="dm-inline"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void saveLimit();
+                  }}
+                >
+                  <div className="form-field dm-field-narrow">
+                    <div className="field-label">Limite (0 = illimité)</div>
+                    <input
+                      className="input"
+                      type="number"
+                      min={0}
+                      max={current.type === 13 ? 10000 : 99}
+                      step={1}
+                      value={limitInput}
+                      onChange={(event) => {
+                        setLimitInput(event.target.value);
+                        setLimitError('');
+                      }}
+                      aria-label="Limite d’utilisateurs du salon vocal"
+                    />
+                  </div>
+                  <button type="submit" className="btn btn-primary btn-sm dm-btn" disabled={limitBusy}>
+                    {limitBusy ? <Spinner size={14} /> : <Save size={14} />} Enregistrer la limite
+                  </button>
+                </form>
+                {limitError ? <div className="field-error dg-perm-error" role="alert">{limitError}</div> : null}
+                <p className="dg-footnote">
+                  Pour déplacer un membre connecté vers un autre salon vocal, ouvrez l’onglet Membres, cliquez sur « Gérer » puis utilisez la section « Salon vocal ».
+                </p>
+              </section>
+            ) : null}
+
+            <section className="dm-section">
+              <h3>Permissions du salon</h3>
+              <p className="dm-help">
+                Ajoutez une règle pour un rôle ou un membre : « Autoriser » accorde un droit dans ce salon, « Refuser » le retire. Sans règle, le rôle ou le membre suit les permissions du serveur. Le bot doit avoir la permission « Gérer les rôles ».
+              </p>
+              <form
+                className="dg-create dg-perm-add"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  startNewOverwrite();
+                }}
+              >
+                <div className="form-field dg-grow">
+                  <div className="field-label">Rôle ou membre</div>
+                  <select className="input select" value={newTarget} onChange={(event) => setNewTarget(event.target.value)} aria-label="Rôle ou membre à configurer">
+                    <option value="">Choisir un rôle ou un membre…</option>
+                    <optgroup label="Rôles">
+                      {roles.map((role) => (
+                        <option key={`role:${role.id}`} value={`0:${role.id}`}>
+                          {role.id === guildId ? '@everyone' : role.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                    {members.length > 0 ? (
+                      <optgroup label="Membres">
+                        {members.map((member) => (
+                          <option key={`member:${member.id}`} value={`1:${member.id}`}>
+                            {member.displayName} (@{member.username})
+                          </option>
+                        ))}
+                      </optgroup>
+                    ) : null}
+                  </select>
+                </div>
+                <button type="submit" className="btn btn-primary btn-sm dg-submit" disabled={!newTarget || Boolean(permBusy)}>
+                  <Plus size={14} /> Configurer
+                </button>
+              </form>
+
+              {overwrites.length === 0 ? (
+                <div className="dg-empty">Aucune règle spéciale. Tous les rôles et membres suivent les permissions du serveur pour ce salon.</div>
+              ) : (
+                <ul className="dg-list">
+                  {overwrites.map((overwrite) => {
+                    const name = nameForTarget(overwrite.type, overwrite.id);
+                    const deleting = permBusy === `delete:${overwrite.id}`;
+                    return (
+                      <li key={overwrite.id} className="dg-row">
+                        {overwrite.type === 0 ? (
+                          <span className="dg-role-dot" style={{ background: roleColorHex(rolesById.get(overwrite.id)?.color ?? 0) }} />
+                        ) : (
+                          <DiscordAvatar url={membersById.get(overwrite.id)?.avatarUrl} name={name} size={26} />
+                        )}
+                        <div className="dg-row-main">
+                          <span className="dg-row-name">{name}</span>
+                          <Badge tone={overwrite.type === 0 ? 'info' : 'neutral'}>{overwrite.type === 0 ? 'Rôle' : 'Membre'}</Badge>
+                          <span className="dg-row-sub" title={overwriteTitle(overwrite)}>{describeOverwrite(overwrite)}</span>
+                        </div>
+                        <div className="dg-row-actions">
+                          <button
+                            type="button"
+                            className="table-action-btn"
+                            title="Modifier cette règle"
+                            aria-label={`Modifier les permissions de ${name}`}
+                            disabled={Boolean(permBusy)}
+                            onClick={() => startEditOverwrite(overwrite)}
+                          >
+                            <Pencil size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            className="table-action-btn is-force"
+                            title="Retirer cette règle"
+                            aria-label={`Retirer les permissions spéciales de ${name}`}
+                            disabled={Boolean(permBusy)}
+                            onClick={() => void removeOverwrite(overwrite)}
+                          >
+                            {deleting ? <Spinner size={14} /> : <Trash2 size={14} />}
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+
+              {editingPerm ? (
+                <div className="dg-perm-editor">
+                  <div className="dg-perm-editor-head">
+                    <div>
+                      <strong>{nameForTarget(editingPerm.targetType, editingPerm.targetId)}</strong>
+                      <span>{editingPerm.targetType === 0 ? 'Rôle' : 'Membre'} · choisissez l’état de chaque permission dans ce salon.</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-xs"
+                      onClick={() => {
+                        setEditingPerm(null);
+                        setPermError('');
+                      }}
+                      disabled={Boolean(permBusy)}
+                    >
+                      Annuler
+                    </button>
+                  </div>
+                  <div className="dg-perm-grid">
+                    {permDefs.map((permission) => {
+                      const state =
+                        (editingPerm.allow & permission.bit) === permission.bit
+                          ? 'allow'
+                          : (editingPerm.deny & permission.bit) === permission.bit
+                            ? 'deny'
+                            : 'inherit';
+                      return (
+                        <label
+                          key={permission.key}
+                          className={`dg-perm-row ${state === 'allow' ? 'is-allow' : state === 'deny' ? 'is-deny' : ''}`.trim()}
+                          title={permission.description}
+                        >
+                          <span className="dg-perm-row-text">
+                            <strong>{permission.label}</strong>
+                            <span>{permission.description}</span>
+                          </span>
+                          <select
+                            className="input select dg-perm-select"
+                            value={state}
+                            aria-label={`${permission.label} pour ${nameForTarget(editingPerm.targetType, editingPerm.targetId)}`}
+                            onChange={(event) => setPermState(permission.bit, event.target.value as 'inherit' | 'allow' | 'deny')}
+                          >
+                            <option value="inherit">Hérité</option>
+                            <option value="allow">Autoriser</option>
+                            <option value="deny">Refuser</option>
+                          </select>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  {permError ? <div className="field-error" role="alert">{permError}</div> : null}
+                  <div className="dg-perm-editor-actions">
+                    <button type="button" className="btn btn-primary btn-sm" disabled={Boolean(permBusy)} onClick={() => void saveOverwrite()}>
+                      {permBusy === 'save' ? <Spinner size={14} /> : <Save size={14} />} Enregistrer la règle
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+              {!editingPerm && permError ? <div className="field-error dg-perm-error" role="alert">{permError}</div> : null}
+            </section>
+          </>
+        ) : null}
       </div>
 
       <div className="modal-footer">
         <span className="footer-note">
-          <ShieldCheck size={14} /> Salon {channel.type === 2 ? channel.name : `#${channel.name}`} · {guildName}
+          <ShieldCheck size={14} /> Salon {current.type === 2 || current.type === 13 ? current.name : `#${current.name}`} · {guildName}
         </span>
         <button type="button" className="btn btn-secondary" onClick={onClose}>Fermer</button>
       </div>

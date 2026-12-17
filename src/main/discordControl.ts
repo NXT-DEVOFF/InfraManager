@@ -6,11 +6,13 @@ import type {
   DiscordInvite,
   DiscordMember,
   DiscordMessage,
+  DiscordPermissionOverwrite,
   DiscordRole,
+  DiscordVoiceState,
   IntegrationRecord,
 } from '../shared/types';
 import { asRecord, safeNumber, safeString } from './http';
-import { discordApiRequest } from './discordApi';
+import { DiscordApiError, discordApiRequest } from './discordApi';
 import type { AdapterAction } from './adapters/types';
 
 const SNOWFLAKE_RE = /^\d{5,25}$/;
@@ -46,6 +48,14 @@ function boolFlag(value: unknown): boolean {
   return value === true || value === 'true';
 }
 
+function permissionBits(value: unknown, label: string): bigint {
+  const raw = String(value ?? '').trim();
+  if (!/^\d{1,20}$/.test(raw)) throw new Error(`${label} invalides.`);
+  const bits = BigInt(raw);
+  if (bits < 0n || bits >= 1n << 64n) throw new Error(`${label} invalides.`);
+  return bits;
+}
+
 function optionalReason(value: unknown): string | undefined {
   const clean = String(value ?? '').trim();
   if (!clean) return undefined;
@@ -74,17 +84,36 @@ function durationLabel(minutes: number): string {
   return `${Math.round((minutes / 1440) * 10) / 10} j`;
 }
 
+function mapOverwrites(raw: unknown): DiscordPermissionOverwrite[] {
+  if (!Array.isArray(raw)) return [];
+  const list: DiscordPermissionOverwrite[] = [];
+  for (const item of raw) {
+    const entry = asRecord(item);
+    const id = safeString(entry.id);
+    const type = safeNumber(entry.type);
+    if (!id || (type !== 0 && type !== 1)) continue;
+    const allow = safeString(entry.allow) || '0';
+    const deny = safeString(entry.deny) || '0';
+    if (!/^\d+$/.test(allow) || !/^\d+$/.test(deny)) continue;
+    list.push({ id, type, allow, deny });
+  }
+  return list;
+}
+
 function mapChannel(raw: unknown): DiscordChannel | null {
   const entry = asRecord(raw);
   const id = safeString(entry.id);
   if (!id) return null;
   const parentId = safeString(entry.parent_id);
+  const userLimit = safeNumber(entry.user_limit);
   return {
     id,
     name: safeString(entry.name) || 'salon',
     type: safeNumber(entry.type) ?? 0,
     parentId: parentId || undefined,
     position: safeNumber(entry.position) ?? 0,
+    userLimit: userLimit !== undefined && userLimit > 0 ? userLimit : 0,
+    overwrites: mapOverwrites(entry.permission_overwrites),
   };
 }
 
@@ -340,6 +369,112 @@ async function deleteChannel(integration: IntegrationRecord, params: Record<stri
   return { message: `Salon « ${name} » supprimé.` };
 }
 
+async function fetchChannelRecord(integration: IntegrationRecord, channelId: string): Promise<Record<string, unknown>> {
+  const channel = asRecord(await discordApiRequest(integration, `/channels/${channelId}`));
+  if (!safeString(channel.id)) throw new Error('Salon introuvable sur Discord.');
+  return channel;
+}
+
+function overwritesPayload(overwrites: DiscordPermissionOverwrite[]): Array<Record<string, string | number>> {
+  return overwrites.map((entry) => ({ id: entry.id, type: entry.type, allow: entry.allow, deny: entry.deny }));
+}
+
+async function overwriteTargetName(
+  integration: IntegrationRecord,
+  guildId: string,
+  targetId: string,
+  targetType: 0 | 1,
+): Promise<string> {
+  if (targetType === 0) {
+    if (targetId === guildId) return '@everyone';
+    const { name, role } = await findRole(integration, guildId, targetId);
+    if (!role) throw new Error('Rôle introuvable sur ce serveur.');
+    return name;
+  }
+  return memberLabel(integration, guildId, targetId);
+}
+
+async function setChannelLimit(integration: IntegrationRecord, params: Record<string, unknown>): Promise<AdapterAction> {
+  const channelId = snowflake(params.channelId, 'Salon');
+  const channel = await fetchChannelRecord(integration, channelId);
+  const type = safeNumber(channel.type) ?? 0;
+  const isVoice = type === 2;
+  const isStage = type === 13;
+  if (!isVoice && !isStage) throw new Error('La limite d’utilisateurs s’applique uniquement aux salons vocaux.');
+  const max = isStage ? 10000 : 99;
+  if (params.userLimit === undefined || params.userLimit === null || String(params.userLimit).trim() === '') {
+    throw new Error('La limite d’utilisateurs est requise.');
+  }
+  const userLimit = intIn(params.userLimit, 'Limite d’utilisateurs', 0, max);
+  const updated = await discordApiRequest(integration, `/channels/${channelId}`, {
+    method: 'PATCH',
+    json: { user_limit: userLimit },
+    auditReason: 'Limite d’utilisateurs modifiée depuis InfraManager',
+  });
+  const mapped = mapChannel(updated) ?? { ...(mapChannel(channel) as DiscordChannel), userLimit };
+  const name = mapped.name || channelId;
+  return {
+    message:
+      userLimit > 0
+        ? `Salon vocal « ${name} » limité à ${userLimit} membre${userLimit > 1 ? 's' : ''}.`
+        : `Limite d’utilisateurs retirée pour le salon vocal « ${name} » (illimité).`,
+    data: { channel: mapped },
+  };
+}
+
+async function setChannelPermission(integration: IntegrationRecord, params: Record<string, unknown>): Promise<AdapterAction> {
+  const channelId = snowflake(params.channelId, 'Salon');
+  const targetId = snowflake(params.targetId, 'Rôle ou membre');
+  const targetType = intIn(params.targetType, 'Type de cible', 0, 1) as 0 | 1;
+  const allow = permissionBits(params.allow ?? '0', 'Permissions autorisées');
+  const deny = permissionBits(params.deny ?? '0', 'Permissions refusées');
+  if ((allow & deny) !== 0n) throw new Error('Une permission ne peut pas être à la fois autorisée et refusée.');
+  if (allow === 0n && deny === 0n) throw new Error('Choisissez au moins une permission à autoriser ou à refuser.');
+  const channel = await fetchChannelRecord(integration, channelId);
+  const guildId = safeString(channel.guild_id);
+  if (!guildId) throw new Error('Ce salon n’appartient pas à un serveur.');
+  const current = mapOverwrites(channel.permission_overwrites);
+  const next: DiscordPermissionOverwrite[] = current.filter((entry) => entry.id !== targetId);
+  next.push({ id: targetId, type: targetType, allow: allow.toString(), deny: deny.toString() });
+  const targetName = await overwriteTargetName(integration, guildId, targetId, targetType);
+  const updated = await discordApiRequest(integration, `/channels/${channelId}`, {
+    method: 'PATCH',
+    json: { permission_overwrites: overwritesPayload(next) },
+    auditReason: 'Permissions du salon modifiées depuis InfraManager',
+  });
+  const mapped = mapChannel(updated) ?? mapChannel({ ...channel, permission_overwrites: next });
+  const name = mapped?.name || safeString(channel.name) || channelId;
+  const targetLabel = targetType === 0 ? 'rôle' : 'membre';
+  return {
+    message: `Permissions du salon « ${name} » mises à jour pour le ${targetLabel} ${targetName}.`,
+    data: { channel: mapped },
+  };
+}
+
+async function deleteChannelPermission(integration: IntegrationRecord, params: Record<string, unknown>): Promise<AdapterAction> {
+  const channelId = snowflake(params.channelId, 'Salon');
+  const targetId = snowflake(params.targetId, 'Rôle ou membre');
+  const channel = await fetchChannelRecord(integration, channelId);
+  const guildId = safeString(channel.guild_id);
+  if (!guildId) throw new Error('Ce salon n’appartient pas à un serveur.');
+  const current = mapOverwrites(channel.permission_overwrites);
+  const target = current.find((entry) => entry.id === targetId);
+  if (!target) throw new Error('Aucune permission spéciale n’est définie pour ce rôle ou ce membre.');
+  const next = current.filter((entry) => entry.id !== targetId);
+  const targetName = await overwriteTargetName(integration, guildId, targetId, target.type).catch(() => targetId);
+  const updated = await discordApiRequest(integration, `/channels/${channelId}`, {
+    method: 'PATCH',
+    json: { permission_overwrites: overwritesPayload(next) },
+    auditReason: 'Permissions du salon réinitialisées depuis InfraManager',
+  });
+  const mapped = mapChannel(updated) ?? mapChannel({ ...channel, permission_overwrites: next });
+  const name = mapped?.name || safeString(channel.name) || channelId;
+  return {
+    message: `Permissions spéciales retirées pour ${targetName} dans « ${name} ».`,
+    data: { channel: mapped },
+  };
+}
+
 async function listMessages(integration: IntegrationRecord, params: Record<string, unknown>): Promise<AdapterAction> {
   const channelId = snowflake(params.channelId, 'Salon');
   const raw = await discordApiRequest(integration, `/channels/${channelId}/messages?limit=50`);
@@ -397,11 +532,7 @@ async function updateRole(integration: IntegrationRecord, params: Record<string,
   const color = intIn(params.color ?? 0, 'Couleur', 0, 0xffffff);
   const payload: Record<string, unknown> = { name, color, hoist: boolFlag(params.hoist), mentionable: boolFlag(params.mentionable) };
   if (params.permissions !== undefined && params.permissions !== null && params.permissions !== '') {
-    const raw = String(params.permissions).trim();
-    if (!/^\d{1,20}$/.test(raw)) throw new Error('Permissions invalides.');
-    const value = BigInt(raw);
-    if (value < 0n || value >= (1n << 64n)) throw new Error('Permissions invalides.');
-    payload.permissions = raw;
+    payload.permissions = permissionBits(params.permissions, 'Permissions').toString();
   }
   await discordApiRequest(integration, `/guilds/${guildId}/roles/${roleId}`, {
     method: 'PATCH',
@@ -526,6 +657,56 @@ async function memberUnban(integration: IntegrationRecord, params: Record<string
     auditReason: reason || 'Bannissement levé depuis InfraManager',
   });
   return { message: `${name} débanni du serveur.` };
+}
+
+async function memberVoiceState(integration: IntegrationRecord, params: Record<string, unknown>): Promise<AdapterAction> {
+  const guildId = snowflake(params.guildId, 'Serveur');
+  const userId = snowflake(params.userId, 'Membre');
+  let raw: unknown;
+  try {
+    raw = await discordApiRequest(integration, `/guilds/${guildId}/voice-states/${userId}`);
+  } catch (error) {
+    if (error instanceof DiscordApiError && (error.status === 404 || error.code === 10065 || error.code === 40032)) {
+      const data: DiscordVoiceState = { connected: false };
+      return { message: 'Membre non connecté à un salon vocal.', data, log: false };
+    }
+    throw error;
+  }
+  const state = asRecord(raw);
+  const channelId = safeString(state.channel_id) || undefined;
+  const connected = Boolean(channelId) && state.channel_id !== null;
+  const data: DiscordVoiceState = {
+    connected,
+    channelId: connected ? channelId : undefined,
+    selfMute: state.self_mute === true,
+    selfDeaf: state.self_deaf === true,
+    selfStream: state.self_stream === true,
+    selfVideo: state.self_video === true,
+    suppress: state.suppress === true,
+    mute: state.mute === true,
+    deaf: state.deaf === true,
+  };
+  return { message: connected ? 'État vocal chargé.' : 'Membre non connecté à un salon vocal.', data, log: false };
+}
+
+async function moveMember(integration: IntegrationRecord, params: Record<string, unknown>): Promise<AdapterAction> {
+  const guildId = snowflake(params.guildId, 'Serveur');
+  const userId = snowflake(params.userId, 'Membre');
+  const channelId = snowflake(params.channelId, 'Salon vocal');
+  if (userId === (await botId(integration))) throw new Error('Le compte du bot ne peut pas être déplacé ici.');
+  const channel = await fetchChannelRecord(integration, channelId);
+  const type = safeNumber(channel.type) ?? 0;
+  if (type !== 2 && type !== 13) throw new Error('Le membre doit être déplacé vers un salon vocal.');
+  const channelGuild = safeString(channel.guild_id);
+  if (channelGuild && channelGuild !== guildId) throw new Error('Ce salon vocal n’appartient pas à ce serveur.');
+  const name = safeString(channel.name) || channelId;
+  const memberName = await memberLabel(integration, guildId, userId);
+  await discordApiRequest(integration, `/guilds/${guildId}/members/${userId}`, {
+    method: 'PATCH',
+    json: { channel_id: channelId },
+    auditReason: `Déplacement de ${memberName} depuis InfraManager`,
+  });
+  return { message: `${memberName} déplacé dans le salon vocal « ${name} ».` };
 }
 
 async function listInvites(integration: IntegrationRecord, params: Record<string, unknown>): Promise<AdapterAction> {
@@ -654,6 +835,12 @@ export async function discordBotAction(
       return renameChannel(integration, params);
     case 'bot.channel.delete':
       return deleteChannel(integration, params);
+    case 'bot.channel.limit':
+      return setChannelLimit(integration, params);
+    case 'bot.channel.permission.set':
+      return setChannelPermission(integration, params);
+    case 'bot.channel.permission.delete':
+      return deleteChannelPermission(integration, params);
     case 'bot.messages.list':
       return listMessages(integration, params);
     case 'bot.message.send':
@@ -678,6 +865,10 @@ export async function discordBotAction(
       return memberBan(integration, params);
     case 'bot.member.unban':
       return memberUnban(integration, params);
+    case 'bot.member.voiceState':
+      return memberVoiceState(integration, params);
+    case 'bot.member.move':
+      return moveMember(integration, params);
     case 'bot.invites.list':
       return listInvites(integration, params);
     case 'bot.invite.create':

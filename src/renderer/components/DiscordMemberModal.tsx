@@ -1,19 +1,20 @@
-import { useState } from 'react';
-import { Ban, Clock, Save, ShieldCheck, UserMinus } from 'lucide-react';
-import type { DiscordMember, DiscordRole } from '../../shared/types';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Ban, Clock, MoveRight, Save, ShieldCheck, UserMinus } from 'lucide-react';
+import type { DiscordChannel, DiscordMember, DiscordRole, DiscordVoiceState } from '../../shared/types';
 import { botAction, discordError, roleColorHex } from '../lib/discord';
 import { formatDateTime } from '../lib/format';
 import { useConfirm } from './Confirm';
 import { DiscordAvatar } from './DiscordAvatar';
 import { Modal, ModalCloseButton } from './Modal';
 import { useToast } from './Toast';
-import { InlineNotice, Spinner } from './ui';
+import { Badge, InlineNotice, Spinner } from './ui';
 
 interface DiscordMemberModalProps {
   integrationId: string;
   guildId: string;
   guildName: string;
   roles: DiscordRole[];
+  channels: DiscordChannel[];
   member: DiscordMember;
   isSelf: boolean;
   onClose: () => void;
@@ -25,6 +26,7 @@ export function DiscordMemberModal({
   guildId,
   guildName,
   roles,
+  channels,
   member,
   isSelf,
   onClose,
@@ -37,6 +39,71 @@ export function DiscordMemberModal({
   const [minutes, setMinutes] = useState('');
   const [reason, setReason] = useState('');
   const [banDelete, setBanDelete] = useState('0');
+  const [voiceState, setVoiceState] = useState<DiscordVoiceState | null>(null);
+  const [voiceLoaded, setVoiceLoaded] = useState(false);
+  const [voiceError, setVoiceError] = useState('');
+  const [voiceTarget, setVoiceTarget] = useState('');
+  const [voiceBusy, setVoiceBusy] = useState(false);
+
+  const voiceChannels = useMemo(
+    () =>
+      channels
+        .filter((channel) => channel.type === 2 || channel.type === 13)
+        .sort((a, b) => a.position - b.position || a.name.localeCompare(b.name, 'fr')),
+    [channels],
+  );
+
+  const voiceChannelsRef = useRef(voiceChannels);
+  voiceChannelsRef.current = voiceChannels;
+  const voiceRequestRef = useRef(0);
+
+  const loadVoice = useCallback(async () => {
+    const requestId = voiceRequestRef.current + 1;
+    voiceRequestRef.current = requestId;
+    setVoiceError('');
+    try {
+      const response = await botAction<DiscordVoiceState>(integrationId, 'bot.member.voiceState', { guildId, userId: member.id });
+      if (voiceRequestRef.current !== requestId) return;
+      const state = response.data ?? { connected: false };
+      setVoiceState(state);
+      setVoiceTarget((previous) => {
+        const options = voiceChannelsRef.current.filter((channel) => channel.id !== state.channelId);
+        if (previous && options.some((channel) => channel.id === previous)) return previous;
+        return options[0]?.id ?? '';
+      });
+    } catch (error) {
+      if (voiceRequestRef.current !== requestId) return;
+      setVoiceState(null);
+      setVoiceError(discordError(error, 'Discord n’a pas renvoyé l’état vocal du membre.'));
+    } finally {
+      if (voiceRequestRef.current === requestId) setVoiceLoaded(true);
+    }
+  }, [integrationId, guildId, member.id]);
+
+  useEffect(() => {
+    if (isSelf || voiceChannels.length === 0) return;
+    setVoiceLoaded(false);
+    void loadVoice();
+  }, [isSelf, loadVoice, voiceChannels.length]);
+
+  const moveMember = async () => {
+    if (voiceBusy) return;
+    const target = voiceChannels.find((channel) => channel.id === voiceTarget);
+    if (!target) {
+      pushToast('error', 'Salon manquant', 'Choisissez un salon vocal de destination.');
+      return;
+    }
+    setVoiceBusy(true);
+    try {
+      const response = await botAction(integrationId, 'bot.member.move', { guildId, userId: member.id, channelId: target.id });
+      pushToast('success', 'Membre déplacé', response.message);
+      await loadVoice();
+    } catch (error) {
+      pushToast('error', 'Déplacement impossible', discordError(error, 'Discord a refusé le déplacement.'));
+    } finally {
+      setVoiceBusy(false);
+    }
+  };
 
   const assignableRoles = roles.filter((role) => !role.locked);
   const memberRoles = new Set(member.roleIds);
@@ -224,6 +291,74 @@ export function DiscordMemberModal({
 
         {isSelf ? null : (
           <>
+            {voiceChannels.length > 0 ? (
+              <section className="dm-section">
+                <h3>Salon vocal</h3>
+                <p className="dm-help">
+                  {voiceError
+                    ? `L’état vocal n’a pas pu être lu : ${voiceError}`
+                    : !voiceLoaded
+                      ? 'Lecture de l’état vocal…'
+                      : voiceState?.channelId
+                        ? `Connecté au salon vocal « ${voiceChannels.find((channel) => channel.id === voiceState.channelId)?.name ?? 'inconnu'} ». Choisissez un autre salon vocal puis cliquez sur « Déplacer ».`
+                        : 'Ce membre n’est pas connecté à un salon vocal. Il doit d’abord rejoindre un salon vocal pour pouvoir être déplacé.'}
+                </p>
+                {voiceState?.channelId &&
+                (voiceState.mute || voiceState.selfMute || voiceState.deaf || voiceState.selfDeaf || voiceState.selfStream || voiceState.selfVideo || voiceState.suppress) ? (
+                  <div className="dm-voice-flags">
+                    {voiceState.mute ? (
+                      <Badge tone="warning">Micro coupé par le serveur</Badge>
+                    ) : voiceState.selfMute ? (
+                      <Badge tone="neutral">Micro coupé</Badge>
+                    ) : null}
+                    {voiceState.deaf ? (
+                      <Badge tone="warning">Son coupé par le serveur</Badge>
+                    ) : voiceState.selfDeaf ? (
+                      <Badge tone="neutral">Casque coupé</Badge>
+                    ) : null}
+                    {voiceState.selfStream ? <Badge tone="info">Partage d’écran</Badge> : null}
+                    {voiceState.selfVideo ? <Badge tone="info">Caméra activée</Badge> : null}
+                    {voiceState.suppress ? <Badge tone="muted">Sans droit de parler</Badge> : null}
+                  </div>
+                ) : null}
+                {voiceChannels.length < 2 ? (
+                  <div className="dg-empty">Aucun autre salon vocal n’est disponible sur ce serveur. Créez un autre salon vocal dans l’onglet Salons.</div>
+                ) : (
+                  <div className="dm-inline">
+                    <div className="form-field">
+                      <div className="field-label">Salon vocal de destination</div>
+                      <select
+                        className="input select"
+                        value={voiceTarget}
+                        onChange={(event) => setVoiceTarget(event.target.value)}
+                        aria-label="Salon vocal de destination"
+                        disabled={voiceBusy}
+                      >
+                        {voiceChannels.map((channel) => (
+                          <option key={channel.id} value={channel.id} disabled={channel.id === voiceState?.channelId}>
+                            {channel.name}
+                            {channel.userLimit > 0 ? ` (max ${channel.userLimit})` : ''}
+                            {channel.id === voiceState?.channelId ? ' — salon actuel' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm dm-btn"
+                      disabled={voiceBusy || !voiceTarget || voiceTarget === voiceState?.channelId || (voiceLoaded && !voiceError && !voiceState?.channelId)}
+                      onClick={() => void moveMember()}
+                    >
+                      {voiceBusy ? <Spinner size={14} /> : <MoveRight size={14} />} Déplacer
+                    </button>
+                  </div>
+                )}
+                <p className="dg-footnote">
+                  Le bot doit avoir les permissions « Déplacer les membres » et « Se connecter » sur le salon de destination. Le déplacement est inscrit dans le journal d’audit Discord.
+                </p>
+              </section>
+            ) : null}
+
             <section className="dm-section">
               <h3>Exclusion temporaire</h3>
               <p className="dm-help">

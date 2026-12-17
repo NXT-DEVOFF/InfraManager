@@ -14,6 +14,19 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** Erreur renvoyée par l’API Discord, avec le code HTTP et le code d’erreur Discord. */
+export class DiscordApiError extends Error {
+  readonly status: number;
+  readonly code?: number;
+
+  constructor(message: string, status: number, code?: number) {
+    super(message);
+    this.name = 'DiscordApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
 function discordErrorMessage(status: number, message: string, code?: number): string {
   const hints: Record<number, string> = {
     400: 'Vérifiez les valeurs saisies.',
@@ -22,7 +35,10 @@ function discordErrorMessage(status: number, message: string, code?: number): st
     404: 'L’élément demandé est introuvable (supprimé ou identifiant incorrect).',
     429: 'Trop de requêtes : patientez quelques secondes.',
   };
-  const hint = hints[status] ?? (status >= 500 ? 'Discord rencontre une erreur interne. Réessayez plus tard.' : '');
+  const codeHints: Record<number, string> = {
+    40032: 'Le membre n’est pas connecté à un salon vocal.',
+  };
+  const hint = (code !== undefined ? codeHints[code] : undefined) ?? hints[status] ?? (status >= 500 ? 'Discord rencontre une erreur interne. Réessayez plus tard.' : '');
   const codeText = code !== undefined ? `, code ${code}` : '';
   return `Discord : ${message} (HTTP ${status}${codeText}).${hint ? ` ${hint}` : ''}`;
 }
@@ -70,7 +86,8 @@ export async function discordApiRequest(
     if (response.status < 200 || response.status >= 300) {
       const record = asRecord(payload);
       const message = safeString(record.message) || response.statusText || 'Erreur inconnue';
-      throw new Error(discordErrorMessage(response.status, message, safeNumber(record.code)));
+      const code = safeNumber(record.code);
+      throw new DiscordApiError(discordErrorMessage(response.status, message, code), response.status, code);
     }
     return payload;
   }
