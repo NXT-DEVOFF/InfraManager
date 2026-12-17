@@ -35,12 +35,13 @@ import { initials, pluralize } from '../lib/format';
 import { useConfirm } from './Confirm';
 import { DiscordAvatar } from './DiscordAvatar';
 import { DiscordChannelModal } from './DiscordChannelModal';
+import { DiscordDiagnosticPanel } from './DiscordDiagnosticPanel';
 import { DiscordMemberModal } from './DiscordMemberModal';
 import { DiscordRoleModal } from './DiscordRoleModal';
 import { useToast } from './Toast';
 import { Badge, EmptyBlock, InlineNotice, Spinner } from './ui';
 
-type GuildTab = 'channels' | 'roles' | 'members' | 'bans';
+type GuildTab = 'channels' | 'roles' | 'members' | 'bans' | 'diagnostic';
 
 interface DiscordGuildPanelProps {
   integrationId: string;
@@ -299,6 +300,7 @@ export function DiscordGuildPanel({ integrationId, guild, botId, onGuildLeft }: 
     { id: 'roles', label: 'Rôles', count: detail ? detail.roles.length : undefined },
     { id: 'members', label: 'Membres', count: detail && !detail.membersWarning ? detail.members.length : undefined },
     { id: 'bans', label: 'Bannissements', count: detail && !detail.bansWarning ? detail.bans.length : undefined },
+    { id: 'diagnostic', label: 'Diagnostic' },
   ];
 
   return (
@@ -741,6 +743,12 @@ export function DiscordGuildPanel({ integrationId, guild, botId, onGuildLeft }: 
                   ))}
                 </ul>
               )}
+            </div>
+          ) : null}
+
+          {tab === 'diagnostic' ? (
+            <div role="tabpanel" aria-label="Diagnostic des permissions">
+              <DiscordDiagnosticPanel integrationId={integrationId} guildId={guild.id} guildName={guild.name} />
             </div>
           ) : null}
         </>

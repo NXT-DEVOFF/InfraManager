@@ -13,6 +13,7 @@ import type {
 } from '../shared/types';
 import { asRecord, safeNumber, safeString } from './http';
 import { DiscordApiError, discordApiRequest } from './discordApi';
+import { discordBotDiagnostic } from './discordDiagnostics';
 import type { AdapterAction } from './adapters/types';
 
 const SNOWFLAKE_RE = /^\d{5,25}$/;
@@ -829,6 +830,8 @@ export async function discordBotAction(
   switch (action) {
     case 'bot.guild.detail':
       return guildDetail(integration, params);
+    case 'bot.guild.diagnose':
+      return discordBotDiagnostic(integration, params);
     case 'bot.channel.create':
       return createChannel(integration, params);
     case 'bot.channel.rename':

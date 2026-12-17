@@ -311,6 +311,96 @@ export interface DiscordGuildDetail {
   bansWarning?: string;
 }
 
+export interface DiscordDiagnosticCheck {
+  key: string;
+  label: string;
+  granted: boolean;
+  /** Vrai si une action d’InfraManager a besoin de cette permission. */
+  required: boolean;
+  /** Description ou actions d’InfraManager qui utilisent cette permission. */
+  usage?: string;
+}
+
+export interface DiscordTokenDiagnostic {
+  ok: boolean;
+  latencyMs: number;
+  /** Texte court affiché dans l’interface. Ne contient jamais le jeton. */
+  message: string;
+  formatLooksValid: boolean;
+  botAccount?: boolean;
+  verified?: boolean;
+  username?: string;
+  error?: string;
+}
+
+export interface DiscordAuthorizationDiagnostic {
+  owner: boolean;
+  administrator: boolean;
+  highestRoleName: string;
+  highestRolePosition: number;
+  checks: DiscordDiagnosticCheck[];
+  missingRequired: string[];
+}
+
+export interface DiscordBlockedRole {
+  id: string;
+  name: string;
+  position: number;
+  reason: string;
+}
+
+export interface DiscordBlockedMember {
+  id: string;
+  displayName: string;
+  username: string;
+  topRoleName: string;
+  topRolePosition: number;
+  reason: string;
+}
+
+export interface DiscordRoleHierarchyDiagnostic {
+  botHighestRoleName: string;
+  botHighestRolePosition: number;
+  owner: boolean;
+  manageableRoleCount: number;
+  blockedRoles: DiscordBlockedRole[];
+  blockedMemberCount: number;
+  blockedMembers: DiscordBlockedMember[];
+  membersUnavailable: boolean;
+  warnings: string[];
+}
+
+export interface DiscordChannelOverwriteDiagnostic {
+  targetId: string;
+  targetName: string;
+  targetType: 0 | 1;
+  allowLabels: string[];
+  denyLabels: string[];
+}
+
+export interface DiscordChannelDiagnostic {
+  id: string;
+  name: string;
+  type: number;
+  status: 'ok' | 'warning' | 'error';
+  checks: DiscordDiagnosticCheck[];
+  missingRequired: string[];
+  warning?: string;
+  overwrites: DiscordChannelOverwriteDiagnostic[];
+}
+
+export interface DiscordDiagnostic {
+  guildId: string;
+  checkedAt: string;
+  token: DiscordTokenDiagnostic;
+  /** Absents si le jeton ou le serveur n’a pas pu être lu. */
+  authorization?: DiscordAuthorizationDiagnostic;
+  hierarchy?: DiscordRoleHierarchyDiagnostic;
+  channels?: DiscordChannelDiagnostic[];
+  error?: string;
+  warnings: string[];
+}
+
 export interface DiscordMessage {
   id: string;
   authorName: string;
