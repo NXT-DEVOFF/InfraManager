@@ -84,16 +84,37 @@ export class ConsoleManager {
       return cleanLogLines(lines);
     };
 
+    let timer: NodeJS.Timeout | undefined;
+    session.close = () => {
+      if (session.closed) return;
+      session.closed = true;
+      if (timer) clearInterval(timer);
+    };
+    session.send = (command: string) => {
+      if (session.closed) throw new Error('La console est fermée.');
+      const pendingSend = provider === 'feather'
+        ? featherSendCommand(integration, serverId, command)
+        : calagopusSendCommand(integration, serverId, command);
+      pendingSend.catch(() => undefined);
+    };
+    // Enregistrée avant la première lecture : une fermeture pendant cet appel est ainsi prise en compte.
+    this.sessions.set(key, session);
     try {
       const initial = await fetchLogs();
+      if (session.closed) throw new Error('La console a été fermée avant l’ouverture.');
       this.emitEvent(integration.id, serverId, { type: 'lines', lines: initial, replace: true });
     } catch (error) {
+      session.close();
+      if (this.sessions.get(key) === session) this.sessions.delete(key);
       throw error instanceof Error ? error : new Error('Impossible de lire les journaux du serveur.');
     }
 
     let lastErrorMessage = '';
-    const timer = setInterval(async () => {
-      if (session.closed) return;
+    let polling = false;
+    timer = setInterval(async () => {
+      // Évite d’empiler les requêtes quand le panneau répond lentement.
+      if (session.closed || polling) return;
+      polling = true;
       try {
         const lines = await fetchLogs();
         if (session.closed) return;
@@ -104,23 +125,11 @@ export class ConsoleManager {
         if (session.closed || message === lastErrorMessage) return;
         lastErrorMessage = message;
         this.emitEvent(integration.id, serverId, { type: 'error', message });
+      } finally {
+        polling = false;
       }
     }, 2500);
 
-    session.close = () => {
-      if (session.closed) return;
-      session.closed = true;
-      clearInterval(timer);
-    };
-    session.send = (command: string) => {
-      if (session.closed) throw new Error('La console est fermée.');
-      if (provider === 'feather') {
-        void featherSendCommand(integration, serverId, command);
-      } else {
-        void calagopusSendCommand(integration, serverId, command);
-      }
-    };
-    this.sessions.set(key, session);
     return { mode: 'poll' };
   }
 
@@ -169,6 +178,8 @@ export class ConsoleManager {
         clearTimeout(pending.timer);
         if (ws) {
           ws.removeAllListeners();
+          // Un événement d’erreur peut encore arriver pendant la fermeture du socket : il doit rester écouté.
+          ws.on('error', () => undefined);
           if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
             try {
               ws.terminate();
@@ -196,6 +207,11 @@ export class ConsoleManager {
 
       const finish = (emitClosed: boolean) => {
         if (session.closed) return;
+        if (!settled) {
+          // Fermeture demandée avant la fin de l’authentification : l’ouverture en attente doit se terminer.
+          pending.reject(new Error('La console a été fermée avant la connexion.'));
+          return;
+        }
         session.closed = true;
         if (buffer.length > 0) {
           const lines = buffer;
@@ -231,7 +247,15 @@ export class ConsoleManager {
         if (!authed || !ws || ws.readyState !== WebSocket.OPEN) {
           throw new Error('La console n’est pas encore connectée. Réessayez dans un instant.');
         }
-        ws.send(JSON.stringify({ event: 'send command', args: [command] }));
+        try {
+          ws.send(JSON.stringify({ event: 'send command', args: [command] }), (error) => {
+            if (error && !session.closed) {
+              this.emitEvent(integration.id, serverId, { type: 'error', message: `Envoi de commande impossible : ${error.message}` });
+            }
+          });
+        } catch {
+          throw new Error('La console s’est fermée. Rouvrez-la puis réessayez.');
+        }
       };
       this.sessions.set(key, session);
 
@@ -266,7 +290,9 @@ export class ConsoleManager {
           try {
             ws?.send(JSON.stringify({ event: 'auth', args: [credentials.token] }));
           } catch {
-            pending.reject(new Error('Impossible d’envoyer l’authentification de console.'));
+            const message = 'Impossible d’envoyer l’authentification de console.';
+            if (!settled) pending.reject(new Error(message));
+            else fail(new Error(message), true);
           }
         });
 

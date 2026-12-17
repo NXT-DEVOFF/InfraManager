@@ -30,6 +30,14 @@ export class SshTerminalManager {
     const cols = clampInt(colsRaw, 20, 400, 100);
     const rows = clampInt(rowsRaw, 5, 200, 30);
     const conn = await connectSsh(integration);
+    if (!this.getIntegration(integrationId)) {
+      try {
+        conn.end();
+      } catch {
+        // Ignore.
+      }
+      throw new Error('Intégration introuvable.');
+    }
     const sessionId = randomUUID();
     const session: TerminalSession = { id: sessionId, integration, conn, closed: false };
     this.sessions.set(sessionId, session);
@@ -55,23 +63,27 @@ export class SshTerminalManager {
     conn.on('end', () => finish('exit', 'Connexion fermée par le serveur.'));
     conn.on('close', () => finish('exit'));
 
-    conn.shell({ term: 'xterm-256color', cols, rows }, (error, stream) => {
-      if (error) {
-        finish('error', describeSshError(error, sshTargetLabel(integration)));
-        return;
-      }
-      if (session.closed) {
-        stream.close();
-        return;
-      }
-      session.stream = stream;
-      stream.on('data', (chunk: Buffer) => {
-        if (session.closed) return;
-        this.emit({ sessionId, type: 'data', data: chunk.toString('utf8') });
+    try {
+      conn.shell({ term: 'xterm-256color', cols, rows }, (error, stream) => {
+        if (error) {
+          finish('error', describeSshError(error, sshTargetLabel(integration)));
+          return;
+        }
+        if (session.closed) {
+          stream.close();
+          return;
+        }
+        session.stream = stream;
+        stream.on('data', (chunk: Buffer) => {
+          if (session.closed) return;
+          this.emit({ sessionId, type: 'data', data: chunk.toString('utf8') });
+        });
+        stream.on('close', () => finish('exit', 'Session terminée.'));
+        stream.on('error', (streamError: Error) => finish('error', `Terminal SSH : ${streamError.message}`));
       });
-      stream.on('close', () => finish('exit', 'Session terminée.'));
-      stream.on('error', (streamError: Error) => finish('error', `Terminal SSH : ${streamError.message}`));
-    });
+    } catch (error) {
+      finish('error', describeSshError(error, sshTargetLabel(integration)));
+    }
 
     return { sessionId };
   }
@@ -80,7 +92,11 @@ export class SshTerminalManager {
     const session = this.sessions.get(sessionId);
     if (!session || session.closed || !session.stream) return;
     if (typeof data !== 'string' || data.length === 0 || data.length > 65536) return;
-    session.stream.write(data);
+    try {
+      session.stream.write(data);
+    } catch {
+      // Le flux a pu se fermer entre la vérification et l’écriture : la fin de session est déjà signalée.
+    }
   }
 
   resize(sessionId: string, colsRaw: number, rowsRaw: number): void {

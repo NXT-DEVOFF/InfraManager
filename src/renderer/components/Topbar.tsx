@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { ChevronRight, Plus, RefreshCw } from 'lucide-react';
 import { Spinner } from './ui';
 import { formatTime } from '../lib/format';
@@ -10,7 +11,7 @@ interface TopbarProps {
   onAdd: () => void;
 }
 
-export function Topbar({ crumbs, lastSync, refreshing, onRefresh, onAdd }: TopbarProps) {
+export const Topbar = memo(function Topbar({ crumbs, lastSync, refreshing, onRefresh, onAdd }: TopbarProps) {
   return (
     <header className="topbar">
       <div className="topbar-left">
@@ -52,4 +53,4 @@ export function Topbar({ crumbs, lastSync, refreshing, onRefresh, onAdd }: Topba
       </div>
     </header>
   );
-}
+});

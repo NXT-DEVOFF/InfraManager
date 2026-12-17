@@ -6,10 +6,19 @@ import type {
   AppInfo,
   AppSettings,
   ConsoleEvent,
+  DeployKind,
+  DeployOptions,
+  DeployRequest,
+  DeployResult,
+  DeploySelection,
+  DnsLookupResult,
+  HttpCheckResult,
   InfraBridge,
   IntegrationPublic,
   OpenConsoleResult,
   OpenSshResult,
+  PortCheckResult,
+  ProxmoxSnapshot,
   SaveIntegrationInput,
   Snapshot,
   SshEvent,
@@ -69,6 +78,21 @@ const bridge: InfraBridge = {
       ipcRenderer.removeListener('ssh:event', wrapped);
     };
   },
+
+  deployOptions: (integrationId: string, kind: DeployKind, selection?: DeploySelection) =>
+    invoke<DeployOptions>('deploy:options', integrationId, kind, selection ?? {}),
+  deployCreate: (request: DeployRequest) => invoke<DeployResult>('deploy:create', request),
+  listSnapshots: (integrationId: string, node: string, type: 'qemu' | 'lxc', vmid: number) =>
+    invoke<ProxmoxSnapshot[]>('snapshots:list', integrationId, node, type, vmid),
+  createSnapshot: (integrationId: string, node: string, type: 'qemu' | 'lxc', vmid: number, name: string, description?: string) =>
+    invoke<DeployResult>('snapshots:create', integrationId, node, type, vmid, name, description),
+  deleteSnapshot: (integrationId: string, node: string, type: 'qemu' | 'lxc', vmid: number, name: string) =>
+    invoke<DeployResult>('snapshots:delete', integrationId, node, type, vmid, name),
+  rollbackSnapshot: (integrationId: string, node: string, type: 'qemu' | 'lxc', vmid: number, name: string) =>
+    invoke<DeployResult>('snapshots:rollback', integrationId, node, type, vmid, name),
+  networkDns: (host: string) => invoke<DnsLookupResult>('net:dns', host),
+  networkPort: (host: string, port: number) => invoke<PortCheckResult>('net:port', host, port),
+  networkHttp: (url: string) => invoke<HttpCheckResult>('net:http', url),
 };
 
 contextBridge.exposeInMainWorld('infra', bridge);

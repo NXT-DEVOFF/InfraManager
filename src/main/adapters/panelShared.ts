@@ -60,3 +60,16 @@ export function paginationPages(payload: unknown): number {
 export function clampNumber(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
+
+/**
+ * Charge une liste paginée : la première page donne le nombre total de pages,
+ * les pages suivantes sont chargées en parallèle (5 pages au maximum).
+ */
+export async function fetchPaged<T>(fetchPage: (page: number) => Promise<T>, pageCountOf: (first: T) => number): Promise<T[]> {
+  const first = await fetchPage(1);
+  const requested = pageCountOf(first);
+  const totalPages = Number.isFinite(requested) ? Math.max(1, Math.min(Math.round(requested), 5)) : 1;
+  if (totalPages === 1) return [first];
+  const rest = await Promise.all(Array.from({ length: totalPages - 1 }, (_, index) => fetchPage(index + 2)));
+  return [first, ...rest];
+}

@@ -1,27 +1,42 @@
-import { Component, useCallback, useEffect, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
+import { Component, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
 import { AlertTriangle, LayoutDashboard, RefreshCw } from 'lucide-react';
 import type {
   ActivityEntry,
   AppInfo,
   AppSettings,
+  DeployKind,
   IntegrationKind,
   IntegrationPublic,
   Snapshot,
 } from '../shared/types';
 import { CATEGORY_META, KIND_META, type CategoryId } from './catalog';
+import { lazyNamed } from './lib/lazy';
 import type { View } from './lib/navigation';
 import { BrandMark } from './components/BrandMark';
 import { Sidebar } from './components/Sidebar';
 import { Topbar } from './components/Topbar';
-import { IntegrationModal } from './components/IntegrationModal';
 import { useConfirm } from './components/Confirm';
 import { useToast } from './components/Toast';
 import { Spinner } from './components/ui';
 import { Dashboard } from './pages/Dashboard';
 import { CategoryPage } from './pages/CategoryPage';
-import { IntegrationPage } from './pages/IntegrationPage';
-import { JournalPage } from './pages/JournalPage';
-import { SettingsPage } from './pages/SettingsPage';
+
+// Les écrans et fenêtres secondaires sont chargés à la demande pour accélérer le démarrage.
+const IntegrationModal = lazyNamed(() => import('./components/IntegrationModal'), 'IntegrationModal');
+const DeployModal = lazyNamed(() => import('./components/DeployModal'), 'DeployModal');
+const DeployPage = lazyNamed(() => import('./pages/DeployPage'), 'DeployPage');
+const ToolsPage = lazyNamed(() => import('./pages/ToolsPage'), 'ToolsPage');
+const IntegrationPage = lazyNamed(() => import('./pages/IntegrationPage'), 'IntegrationPage');
+const JournalPage = lazyNamed(() => import('./pages/JournalPage'), 'JournalPage');
+const SettingsPage = lazyNamed(() => import('./pages/SettingsPage'), 'SettingsPage');
+
+function PageFallback() {
+  return (
+    <div className="page page-fallback">
+      <Spinner size={20} />
+    </div>
+  );
+}
 
 type ModalState =
   | { mode: 'add'; kind?: IntegrationKind; categoryFilter?: CategoryId }
@@ -64,6 +79,43 @@ class PageErrorBoundary extends Component<{ children: ReactNode }, { error: Erro
   }
 }
 
+class ModalErrorBoundary extends Component<{ children: ReactNode; onClose: () => void }, { error: Error | null }> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('[InfraManager] Erreur d’affichage d’une fenêtre :', error, info.componentStack);
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div
+        className="modal-backdrop"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget) this.props.onClose();
+        }}
+      >
+        <div className="modal modal-sm" role="dialog" aria-modal="true" aria-label="Fenêtre indisponible">
+          <div className="modal-body">
+            <div className="empty-block">
+              <h3>Cette fenêtre n’a pas pu s’afficher</h3>
+              <p>Un fichier de l’application est manquant ou illisible. Vos intégrations et vos données restent intactes.</p>
+              <pre className="not-found-detail">{this.state.error.message}</pre>
+              <div className="empty-block-action">
+                <button type="button" className="btn btn-primary btn-sm" onClick={this.props.onClose}>Fermer</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+}
+
 function viewKeyOf(view: View): string {
   if (view.name === 'category') return `category:${view.categoryId}`;
   if (view.name === 'integration') return `integration:${view.integrationId}`;
@@ -88,6 +140,7 @@ export function App() {
   const [view, setView] = useState<View>({ name: 'dashboard' });
   const [history, setHistory] = useState<View[]>([]);
   const [modal, setModal] = useState<ModalState>(null);
+  const [deployModal, setDeployModal] = useState<{ kind?: DeployKind; integrationId?: string } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshingIds, setRefreshingIds] = useState<Record<string, boolean>>({});
   const [lastSync, setLastSync] = useState<string | null>(null);
@@ -221,6 +274,16 @@ export function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!ready) return;
+    // Précharge les fenêtres d’ajout et de déploiement une fois l’interface affichée.
+    const timer = window.setTimeout(() => {
+      void import('./components/IntegrationModal').catch(() => undefined);
+      void import('./components/DeployModal').catch(() => undefined);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [ready]);
+
   const currentKey = viewKeyOf(view);
   useEffect(() => {
     contentRef.current?.scrollTo({ top: 0 });
@@ -253,6 +316,28 @@ export function App() {
     setHistory((previous) => [...previous, viewRef.current]);
     setView({ name: 'integration', integrationId });
   }, []);
+
+  const openCategory = useCallback((categoryId: CategoryId) => {
+    setHistory((previous) => [...previous, viewRef.current]);
+    setView({ name: 'category', categoryId });
+  }, []);
+
+  const openAddFromList = useCallback((kind?: IntegrationKind) => {
+    const current = viewRef.current;
+    setModal({ mode: 'add', kind, categoryFilter: current.name === 'category' ? current.categoryId : undefined });
+  }, []);
+
+  const openEdit = useCallback((integration: IntegrationPublic) => {
+    setModal({ mode: 'edit', integration });
+  }, []);
+
+  const openJournal = useCallback(() => {
+    navigateRoot({ name: 'journal' });
+  }, [navigateRoot]);
+
+  const manualRefresh = useCallback(() => {
+    void refreshAll('manual');
+  }, [refreshAll]);
 
   const goBack = useCallback((fallback: View) => {
     const previous = historyRef.current;
@@ -383,12 +468,21 @@ export function App() {
     }
   }, [pushToast]);
 
+  const handleDeleteFromList = useCallback(
+    (integration: IntegrationPublic) => {
+      void handleDelete(integration);
+    },
+    [handleDelete],
+  );
+
   const crumbs = useMemo(() => {
     const home = { label: 'Vue d’ensemble', onClick: () => navigateRoot({ name: 'dashboard' }) };
     if (view.name === 'dashboard') return [{ label: 'Vue d’ensemble' }];
     if (view.name === 'category') {
       return [home, { label: CATEGORY_META[view.categoryId].label }];
     }
+    if (view.name === 'deploy') return [home, { label: 'Déploiement' }];
+    if (view.name === 'tools') return [home, { label: 'Diagnostic réseau' }];
     if (view.name === 'journal') return [home, { label: 'Journal d’activité' }];
     if (view.name === 'settings') return [home, { label: 'Paramètres' }];
     const integration = integrations.find((item) => item.id === view.integrationId);
@@ -444,12 +538,13 @@ export function App() {
           crumbs={crumbs}
           lastSync={lastSync}
           refreshing={refreshing}
-          onRefresh={() => void refreshAll('manual')}
+          onRefresh={manualRefresh}
           onAdd={openAddModal}
         />
 
         <main className="app-content" ref={contentRef}>
           <PageErrorBoundary key={currentKey}>
+            <Suspense fallback={<PageFallback />}>
             {view.name === 'dashboard' ? (
               <Dashboard
                 integrations={integrations}
@@ -458,14 +553,11 @@ export function App() {
                 refreshing={refreshing}
                 activity={activity}
                 onOpenIntegration={openIntegration}
-                onOpenCategory={(categoryId) => {
-                  setHistory((previous) => [...previous, viewRef.current]);
-                  setView({ name: 'category', categoryId });
-                }}
-                onAdd={(kind) => setModal({ mode: 'add', kind })}
-                onEdit={(integration) => setModal({ mode: 'edit', integration })}
-                onDelete={(integration) => void handleDelete(integration)}
-                onOpenJournal={() => navigateRoot({ name: 'journal' })}
+                onOpenCategory={openCategory}
+                onAdd={openAddFromList}
+                onEdit={openEdit}
+                onDelete={handleDeleteFromList}
+                onOpenJournal={openJournal}
               />
             ) : view.name === 'category' ? (
               <CategoryPage
@@ -474,9 +566,9 @@ export function App() {
                 snapshots={snapshots}
                 refreshing={refreshing}
                 onOpenIntegration={openIntegration}
-                onAdd={(kind) => setModal({ mode: 'add', kind, categoryFilter: view.categoryId })}
-                onEdit={(integration) => setModal({ mode: 'edit', integration })}
-                onDelete={(integration) => void handleDelete(integration)}
+                onAdd={openAddFromList}
+                onEdit={openEdit}
+                onDelete={handleDeleteFromList}
               />
             ) : view.name === 'integration' ? (
               activeIntegration ? (
@@ -504,6 +596,17 @@ export function App() {
                   </div>
                 </div>
               )
+            ) : view.name === 'deploy' ? (
+              <DeployPage
+                integrations={integrations}
+                activity={activity}
+                onDeploy={(kind, integrationId) => setDeployModal({ kind, integrationId })}
+                onNewDeploy={() => setDeployModal({})}
+                onAddIntegration={(kind) => setModal({ mode: 'add', kind })}
+                onOpenIntegration={openIntegration}
+              />
+            ) : view.name === 'tools' ? (
+              <ToolsPage />
             ) : view.name === 'journal' ? (
               <JournalPage
                 activity={activity}
@@ -520,19 +623,48 @@ export function App() {
                 onOpenDataDir={() => void openDataDir()}
               />
             )}
+            </Suspense>
           </PageErrorBoundary>
         </main>
       </div>
 
+      {deployModal ? (
+        <ModalErrorBoundary onClose={() => setDeployModal(null)}>
+          <Suspense fallback={null}>
+            <DeployModal
+              preset={deployModal.kind && deployModal.integrationId ? { kind: deployModal.kind, integrationId: deployModal.integrationId } : undefined}
+              integrations={integrations}
+              onClose={() => setDeployModal(null)}
+              onCreated={(id) => {
+                void refreshOne(id, true);
+                void reloadActivity();
+              }}
+              onConnect={(kind) => {
+                setDeployModal(null);
+                setModal({ mode: 'add', kind });
+              }}
+              onOpenIntegration={(id) => {
+                setDeployModal(null);
+                openIntegration(id);
+              }}
+            />
+          </Suspense>
+        </ModalErrorBoundary>
+      ) : null}
+
       {modal ? (
-        <IntegrationModal
-          editIntegration={modal.mode === 'edit' ? modal.integration : undefined}
-          initialKind={modal.mode === 'add' ? modal.kind : undefined}
-          categoryFilter={modal.mode === 'add' ? modal.categoryFilter : undefined}
-          cipherLabel={appInfo?.cipherLabel}
-          onClose={() => setModal(null)}
-          onSaved={handleSaved}
-        />
+        <ModalErrorBoundary onClose={() => setModal(null)}>
+          <Suspense fallback={null}>
+            <IntegrationModal
+              editIntegration={modal.mode === 'edit' ? modal.integration : undefined}
+              initialKind={modal.mode === 'add' ? modal.kind : undefined}
+              categoryFilter={modal.mode === 'add' ? modal.categoryFilter : undefined}
+              cipherLabel={appInfo?.cipherLabel}
+              onClose={() => setModal(null)}
+              onSaved={handleSaved}
+            />
+          </Suspense>
+        </ModalErrorBoundary>
       ) : null}
 
     </div>

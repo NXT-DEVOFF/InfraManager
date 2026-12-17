@@ -12,6 +12,7 @@ import {
 } from '../http';
 import type { Adapter, AdapterAction, AdapterOverview, AdapterTest } from './types';
 import {
+  fetchPaged,
   isRecord,
   mbToBytes,
   normalizeServerState,
@@ -19,7 +20,7 @@ import {
   panelTls,
 } from './panelShared';
 
-async function featherRequest<T = unknown>(
+export async function featherRequest<T = unknown>(
   integration: IntegrationRecord,
   path: string,
   options: { method?: string; json?: unknown } = {},
@@ -98,23 +99,26 @@ function mapServer(raw: unknown): FeatherServer | null {
   };
 }
 
+function featherPageOf(data: unknown): { list: unknown[]; pages: number } {
+  const payload = isRecord(data) ? data : {};
+  const list = Array.isArray(payload.servers) ? payload.servers : Array.isArray(data) ? data : [];
+  const pagination = isRecord(payload.pagination) ? payload.pagination : {};
+  const pages = safeNumber(pagination.total_pages) ?? safeNumber(pagination.last_page) ?? 1;
+  return { list, pages };
+}
+
 async function fetchServers(integration: IntegrationRecord): Promise<FeatherServer[]> {
+  const payloads = await fetchPaged(
+    (page) => featherRequest<unknown>(integration, `/api/user/servers?page=${page}&limit=100&view_all=false`),
+    (first) => featherPageOf(first).pages,
+  );
   const servers: FeatherServer[] = [];
-  let page = 1;
-  let totalPages = 1;
-  do {
-    const data = await featherRequest<unknown>(integration, `/api/user/servers?page=${page}&limit=100&view_all=false`);
-    const payload = isRecord(data) ? data : {};
-    const list = Array.isArray(payload.servers) ? payload.servers : Array.isArray(data) ? data : [];
-    for (const raw of list) {
+  for (const data of payloads) {
+    for (const raw of featherPageOf(data).list) {
       const server = mapServer(raw);
       if (server) servers.push(server);
     }
-    const pagination = isRecord(payload.pagination) ? payload.pagination : {};
-    const pages = safeNumber(pagination.total_pages) ?? safeNumber(pagination.last_page) ?? 1;
-    totalPages = Math.max(1, Math.min(pages, 5));
-    page += 1;
-  } while (page <= totalPages);
+  }
   return servers;
 }
 

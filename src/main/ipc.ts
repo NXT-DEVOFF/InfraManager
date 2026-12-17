@@ -4,6 +4,7 @@ import type {
   ActivityLevel,
   AppInfo,
   AppSettings,
+  DeployRequest,
   IntegrationKind,
   IntegrationRecord,
   SaveIntegrationInput,
@@ -18,6 +19,16 @@ import type { ConsoleManager } from './console';
 import type { SshTerminalManager } from './sshTerminal';
 import { ADAPTERS, getAdapter, invalidateIntegrationCache } from './adapters';
 import { sshTargetLabel } from './adapters/ssh';
+import {
+  createDeployment,
+  createSnapshot,
+  deleteSnapshot,
+  getDeployOptions,
+  isDeployKind,
+  listSnapshots,
+  rollbackSnapshot,
+} from './deploy';
+import { checkHttp, checkPort, lookupDns } from './netTools';
 
 interface HandlerEnvelope<T> {
   ok: boolean;
@@ -290,13 +301,122 @@ export function registerIpc(deps: IpcDependencies): void {
     }
   });
 
+  // Messages sans réponse : une erreur inattendue ne doit jamais remonter jusqu’au processus principal.
   ipcMain.on('ssh:write', (_event, rawSessionId: unknown, rawData: unknown) => {
-    if (typeof rawSessionId === 'string' && typeof rawData === 'string') sshManager.write(rawSessionId, rawData);
+    try {
+      if (typeof rawSessionId === 'string' && typeof rawData === 'string') sshManager.write(rawSessionId, rawData);
+    } catch {
+      // Ignore.
+    }
   });
   ipcMain.on('ssh:resize', (_event, rawSessionId: unknown, rawCols: unknown, rawRows: unknown) => {
-    if (typeof rawSessionId === 'string') sshManager.resize(rawSessionId, Number(rawCols), Number(rawRows));
+    try {
+      if (typeof rawSessionId === 'string') sshManager.resize(rawSessionId, Number(rawCols), Number(rawRows));
+    } catch {
+      // Ignore.
+    }
   });
   ipcMain.on('ssh:close', (_event, rawSessionId: unknown) => {
-    if (typeof rawSessionId === 'string') sshManager.close(rawSessionId);
+    try {
+      if (typeof rawSessionId === 'string') sshManager.close(rawSessionId);
+    } catch {
+      // Ignore.
+    }
   });
+
+  register('deploy:options', async (rawIntegrationId: unknown, rawKind: unknown, rawSelection: unknown) => {
+    const integrationId = asString(rawIntegrationId, 'Identifiant d’intégration');
+    if (!isDeployKind(rawKind)) throw new Error('Type de déploiement inconnu.');
+    const integration = store.getIntegration(integrationId);
+    if (!integration) throw new Error('Intégration introuvable.');
+    const selection = rawSelection === undefined ? {} : asObject(rawSelection, 'Sélection');
+    return getDeployOptions(integration, rawKind, {
+      node: typeof selection.node === 'string' ? selection.node : undefined,
+      eggId: typeof selection.eggId === 'string' ? selection.eggId : undefined,
+    });
+  });
+
+  register('deploy:create', async (rawRequest: unknown) => {
+    const request = asObject(rawRequest, 'Demande de déploiement') as unknown as DeployRequest;
+    const integrationId = asString(request.integrationId, 'Identifiant d’intégration');
+    if (!isDeployKind(request.kind)) throw new Error('Type de déploiement inconnu.');
+    const integration = store.getIntegration(integrationId);
+    if (!integration) throw new Error('Intégration introuvable.');
+    const ref = { id: integration.id, name: integration.name, kind: integration.kind };
+    try {
+      const result = await createDeployment(integration, request);
+      log('success', result.message, ref, result.detail);
+      return result;
+    } catch (error) {
+      log('error', `Déploiement refusé par ${integration.name}`, ref, cleanError(error));
+      throw error;
+    }
+  });
+
+  const guestArgs = (rawIntegrationId: unknown, rawNode: unknown, rawType: unknown, rawVmid: unknown) => {
+    const integrationId = asString(rawIntegrationId, 'Identifiant d’intégration');
+    const integration = store.getIntegration(integrationId);
+    if (!integration) throw new Error('Intégration introuvable.');
+    const node = asString(rawNode, 'Nœud');
+    const type: 'qemu' | 'lxc' | null = rawType === 'lxc' ? 'lxc' : rawType === 'qemu' ? 'qemu' : null;
+    if (!type) throw new Error('Type de ressource invalide.');
+    const vmid = Number(rawVmid);
+    if (!Number.isInteger(vmid) || vmid <= 0) throw new Error('VMID invalide.');
+    return { integration, node, type, vmid };
+  };
+
+  register('snapshots:list', async (rawIntegrationId: unknown, rawNode: unknown, rawType: unknown, rawVmid: unknown) => {
+    const { integration, node, type, vmid } = guestArgs(rawIntegrationId, rawNode, rawType, rawVmid);
+    return listSnapshots(integration, node, type, vmid);
+  });
+
+  register(
+    'snapshots:create',
+    async (rawIntegrationId: unknown, rawNode: unknown, rawType: unknown, rawVmid: unknown, rawName: unknown, rawDescription: unknown) => {
+      const { integration, node, type, vmid } = guestArgs(rawIntegrationId, rawNode, rawType, rawVmid);
+      const name = asString(rawName, 'Nom de la sauvegarde');
+      const description = typeof rawDescription === 'string' ? rawDescription : undefined;
+      const ref = { id: integration.id, name: integration.name, kind: integration.kind };
+      try {
+        const result = await createSnapshot(integration, node, type, vmid, name, description);
+        log('success', `${result.message} (${node} · ${vmid})`, ref);
+        return result;
+      } catch (error) {
+        log('error', `Sauvegarde impossible sur ${integration.name}`, ref, cleanError(error));
+        throw error;
+      }
+    },
+  );
+
+  register('snapshots:delete', async (rawIntegrationId: unknown, rawNode: unknown, rawType: unknown, rawVmid: unknown, rawName: unknown) => {
+    const { integration, node, type, vmid } = guestArgs(rawIntegrationId, rawNode, rawType, rawVmid);
+    const name = asString(rawName, 'Nom de la sauvegarde');
+    const ref = { id: integration.id, name: integration.name, kind: integration.kind };
+    try {
+      const result = await deleteSnapshot(integration, node, type, vmid, name);
+      log('warning', `${result.message} (${node} · ${vmid})`, ref);
+      return result;
+    } catch (error) {
+      log('error', `Suppression de sauvegarde impossible sur ${integration.name}`, ref, cleanError(error));
+      throw error;
+    }
+  });
+
+  register('snapshots:rollback', async (rawIntegrationId: unknown, rawNode: unknown, rawType: unknown, rawVmid: unknown, rawName: unknown) => {
+    const { integration, node, type, vmid } = guestArgs(rawIntegrationId, rawNode, rawType, rawVmid);
+    const name = asString(rawName, 'Nom de la sauvegarde');
+    const ref = { id: integration.id, name: integration.name, kind: integration.kind };
+    try {
+      const result = await rollbackSnapshot(integration, node, type, vmid, name);
+      log('warning', `${result.message} (${node} · ${vmid})`, ref);
+      return result;
+    } catch (error) {
+      log('error', `Restauration impossible sur ${integration.name}`, ref, cleanError(error));
+      throw error;
+    }
+  });
+
+  register('net:dns', (rawHost: unknown) => lookupDns(asString(rawHost, 'Nom d’hôte')));
+  register('net:port', (rawHost: unknown, rawPort: unknown) => checkPort(asString(rawHost, 'Nom d’hôte'), Number(rawPort)));
+  register('net:http', (rawUrl: unknown) => checkHttp(asString(rawUrl, 'Adresse')));
 }

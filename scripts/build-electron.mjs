@@ -9,7 +9,8 @@ const common = {
   format: 'cjs',
   target: 'node22',
   sourcemap: false,
-  minify: false,
+  minify: true,
+  charset: 'utf8',
   logLevel: 'info',
 };
 

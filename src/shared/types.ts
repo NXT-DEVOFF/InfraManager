@@ -436,6 +436,136 @@ export interface AppInfo {
   platform: string;
 }
 
+/* ---------- Déploiement ---------- */
+
+export type DeployKind = 'proxmox_vm' | 'proxmox_lxc' | 'pterodactyl_server' | 'feather_server';
+
+export interface DeployChoice {
+  value: string;
+  label: string;
+  hint?: string;
+}
+
+export interface DeployEggVariable {
+  env: string;
+  label: string;
+  defaultValue: string;
+  required: boolean;
+}
+
+export interface DeployEgg {
+  id: string;
+  name: string;
+  /** Nid (Pterodactyl) ou royaume (FeatherPanel) auquel appartient ce modèle. */
+  group: string;
+  /** Identifiant du royaume FeatherPanel, requis à la création. */
+  realmId?: string;
+  image: string;
+  startup: string;
+  variables: DeployEggVariable[];
+}
+
+export interface DeployOptions {
+  kind: DeployKind;
+  integrationId: string;
+  integrationName: string;
+  nodes: DeployChoice[];
+  storages: DeployChoice[];
+  isos: DeployChoice[];
+  templates: DeployChoice[];
+  bridges: DeployChoice[];
+  eggs: DeployEgg[];
+  users: DeployChoice[];
+  allocations: DeployChoice[];
+  defaults: {
+    vmid?: number;
+    memoryMb?: number;
+    cores?: number;
+    diskGb?: number;
+    bridge?: string;
+  };
+  notes: string[];
+}
+
+export interface DeploySelection {
+  node?: string;
+  eggId?: string;
+}
+
+export interface DeployRequest {
+  integrationId: string;
+  kind: DeployKind;
+  name: string;
+  node?: string;
+  vmid?: number;
+  cores?: number;
+  memoryMb?: number;
+  diskGb?: number;
+  storage?: string;
+  iso?: string;
+  template?: string;
+  bridge?: string;
+  vlan?: number;
+  ostype?: string;
+  password?: string;
+  start?: boolean;
+  userId?: string;
+  eggId?: string;
+  realmId?: string;
+  allocationId?: string;
+  cpuPercent?: number;
+  databases?: number;
+  backups?: number;
+  dockerImage?: string;
+  startup?: string;
+  environment?: Record<string, string>;
+}
+
+export interface DeployResult {
+  message: string;
+  detail?: string;
+}
+
+export interface ProxmoxSnapshot {
+  name: string;
+  description?: string;
+  snaptime?: number;
+  parent?: string;
+}
+
+export interface DnsRecord {
+  value: string;
+  hint?: string;
+}
+
+export interface DnsLookupResult {
+  host: string;
+  addresses: DnsRecord[];
+  cname?: string;
+  mail: DnsRecord[];
+  nameServers: string[];
+  durationMs: number;
+}
+
+export interface PortCheckResult {
+  host: string;
+  port: number;
+  open: boolean;
+  latencyMs: number;
+  message: string;
+}
+
+export interface HttpCheckResult {
+  url: string;
+  finalUrl: string;
+  status: number;
+  statusText: string;
+  latencyMs: number;
+  server?: string;
+  contentType?: string;
+  redirect?: string;
+}
+
 export interface InfraBridge {
   getAppInfo(): Promise<AppInfo>;
   listIntegrations(): Promise<IntegrationPublic[]>;
@@ -461,4 +591,14 @@ export interface InfraBridge {
   resizeSshTerminal(sessionId: string, cols: number, rows: number): void;
   closeSshTerminal(sessionId: string): void;
   onSshEvent(listener: (event: SshEvent) => void): () => void;
+
+  deployOptions(integrationId: string, kind: DeployKind, selection?: DeploySelection): Promise<DeployOptions>;
+  deployCreate(request: DeployRequest): Promise<DeployResult>;
+  listSnapshots(integrationId: string, node: string, type: 'qemu' | 'lxc', vmid: number): Promise<ProxmoxSnapshot[]>;
+  createSnapshot(integrationId: string, node: string, type: 'qemu' | 'lxc', vmid: number, name: string, description?: string): Promise<DeployResult>;
+  deleteSnapshot(integrationId: string, node: string, type: 'qemu' | 'lxc', vmid: number, name: string): Promise<DeployResult>;
+  rollbackSnapshot(integrationId: string, node: string, type: 'qemu' | 'lxc', vmid: number, name: string): Promise<DeployResult>;
+  networkDns(host: string): Promise<DnsLookupResult>;
+  networkPort(host: string, port: number): Promise<PortCheckResult>;
+  networkHttp(url: string): Promise<HttpCheckResult>;
 }

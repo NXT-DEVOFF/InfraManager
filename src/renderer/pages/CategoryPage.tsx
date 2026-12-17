@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { ArrowRight, Plus, Search, X } from 'lucide-react';
 import type { IntegrationKind, IntegrationPublic, Snapshot } from '../../shared/types';
 import { KIND_LIST, KIND_META, kindStyle, type CategoryMeta } from '../catalog';
@@ -16,7 +16,7 @@ interface CategoryPageProps {
   onDelete: (integration: IntegrationPublic) => void;
 }
 
-export function CategoryPage({
+export const CategoryPage = memo(function CategoryPage({
   category,
   integrations,
   snapshots,
@@ -154,9 +154,9 @@ export function CategoryPage({
                   integration={integration}
                   snapshot={snapshots[integration.id]}
                   refreshing={refreshing && !snapshots[integration.id]}
-                  onOpen={() => onOpenIntegration(integration.id)}
-                  onEdit={() => onEdit(integration)}
-                  onDelete={() => onDelete(integration)}
+                  onOpen={onOpenIntegration}
+                  onEdit={onEdit}
+                  onDelete={onDelete}
                 />
               ))}
               {primaryKind && !query ? (
@@ -173,4 +173,4 @@ export function CategoryPage({
       )}
     </div>
   );
-}
+});

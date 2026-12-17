@@ -6,7 +6,7 @@ import { featherAdapter } from './feather';
 import { httpMonitorAdapter } from './httpMonitor';
 import { invalidateProxmoxAuth, proxmoxAdapter } from './proxmox';
 import { pterodactylAdapter } from './pterodactyl';
-import { sshAdapter } from './ssh';
+import { closeSshConnection, sshAdapter } from './ssh';
 import type { Adapter } from './types';
 
 export const ADAPTERS: Record<IntegrationKind, Adapter> = {
@@ -23,6 +23,7 @@ export const ADAPTERS: Record<IntegrationKind, Adapter> = {
 
 export function invalidateIntegrationCache(integrationId: string): void {
   invalidateProxmoxAuth(integrationId);
+  closeSshConnection(integrationId);
 }
 
 export function getAdapter(kind: IntegrationKind): Adapter {

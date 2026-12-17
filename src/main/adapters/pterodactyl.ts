@@ -13,6 +13,7 @@ import {
 import type { Adapter, AdapterAction, AdapterOverview, AdapterTest } from './types';
 import {
   dataArray,
+  fetchPaged,
   isRecord,
   mbToBytes,
   normalizeServerState,
@@ -28,7 +29,7 @@ function apiKey(integration: IntegrationRecord, api: PteroApi): string {
   return optionalSecret(integration, api === 'client' ? 'clientKey' : 'appKey');
 }
 
-async function pteroRequest<T>(integration: IntegrationRecord, api: PteroApi, path: string, options: { method?: string; json?: unknown } = {}): Promise<T> {
+export async function pterodactylRequest<T>(integration: IntegrationRecord, api: PteroApi, path: string, options: { method?: string; json?: unknown } = {}): Promise<T> {
   const key = apiKey(integration, api);
   if (!key) {
     throw new Error(api === 'client' ? 'La clé API client Pterodactyl est requise.' : 'La clé API application Pterodactyl est requise.');
@@ -74,15 +75,12 @@ function extractAccount(payload: unknown): string | undefined {
 }
 
 async function fetchClientServers(integration: IntegrationRecord): Promise<PteroListServer[]> {
+  const payloads = await fetchPaged(
+    (page) => pterodactylRequest<unknown>(integration, 'client', `?per_page=100&page=${page}`),
+    paginationPages,
+  );
   const raw: Record<string, unknown>[] = [];
-  let page = 1;
-  let totalPages = 1;
-  do {
-    const payload = await pteroRequest<unknown>(integration, 'client', `?per_page=100&page=${page}`);
-    raw.push(...dataArray(payload).map((entry) => asRecord(entry)));
-    totalPages = paginationPages(payload);
-    page += 1;
-  } while (page <= totalPages);
+  for (const payload of payloads) raw.push(...dataArray(payload).map((entry) => asRecord(entry)));
 
   return raw.map((entry) => {
     const attributes = isRecord(entry.attributes) ? entry.attributes : entry;
@@ -113,7 +111,7 @@ async function fetchClientResources(integration: IntegrationRecord, servers: Pte
   let failures = 0;
   await mapLimit(subset, 4, async (server) => {
     try {
-      const payload = await pteroRequest<unknown>(integration, 'client', `/servers/${encodeURIComponent(server.id)}/resources`);
+      const payload = await pterodactylRequest<unknown>(integration, 'client', `/servers/${encodeURIComponent(server.id)}/resources`);
       const root = isRecord(payload) ? asRecord(payload) : {};
       const data = isRecord(root.data) ? asRecord(root.data) : root;
       const attributes = isRecord(data.attributes) ? data.attributes : data;
@@ -135,17 +133,13 @@ async function fetchClientResources(integration: IntegrationRecord, servers: Pte
 }
 
 async function fetchApplicationServers(integration: IntegrationRecord): Promise<{ servers: PteroListServer[]; total: number }> {
+  const payloads = await fetchPaged(
+    (page) => pterodactylRequest<unknown>(integration, 'application', `/servers?per_page=100&page=${page}&include=node,allocations`),
+    paginationPages,
+  );
   const raw: Record<string, unknown>[] = [];
-  let page = 1;
-  let totalPages = 1;
-  let total = 0;
-  do {
-    const payload = await pteroRequest<unknown>(integration, 'application', `/servers?per_page=100&page=${page}&include=node,allocations`);
-    raw.push(...dataArray(payload).map((entry) => asRecord(entry)));
-    total = paginationTotal(payload) ?? raw.length;
-    totalPages = paginationPages(payload);
-    page += 1;
-  } while (page <= totalPages);
+  for (const payload of payloads) raw.push(...dataArray(payload).map((entry) => asRecord(entry)));
+  const total = paginationTotal(payloads[0]) ?? raw.length;
 
   const servers = raw.map((entry) => {
     const attributes = isRecord(entry.attributes) ? entry.attributes : entry;
@@ -180,15 +174,12 @@ async function fetchApplicationServers(integration: IntegrationRecord): Promise<
 }
 
 async function fetchNodes(integration: IntegrationRecord): Promise<PanelNode[]> {
+  const payloads = await fetchPaged(
+    (page) => pterodactylRequest<unknown>(integration, 'application', `/nodes?per_page=100&page=${page}`),
+    paginationPages,
+  );
   const raw: Record<string, unknown>[] = [];
-  let page = 1;
-  let totalPages = 1;
-  do {
-    const payload = await pteroRequest<unknown>(integration, 'application', `/nodes?per_page=100&page=${page}`);
-    raw.push(...dataArray(payload).map((entry) => asRecord(entry)));
-    totalPages = paginationPages(payload);
-    page += 1;
-  } while (page <= totalPages);
+  for (const payload of payloads) raw.push(...dataArray(payload).map((entry) => asRecord(entry)));
 
   return raw.map((entry) => {
     const attributes = isRecord(entry.attributes) ? entry.attributes : entry;
@@ -214,12 +205,12 @@ async function test(integration: IntegrationRecord): Promise<AdapterTest> {
   let appTotal: number | undefined;
 
   if (hasClient) {
-    const accountPayload = await pteroRequest<unknown>(integration, 'client', '/account');
+    const accountPayload = await pterodactylRequest<unknown>(integration, 'client', '/account');
     account = extractAccount(accountPayload);
     details.push(account ? `Compte client : ${account}` : 'Clé API client valide');
   }
   if (hasApp) {
-    const serversPayload = await pteroRequest<unknown>(integration, 'application', '/servers?per_page=1');
+    const serversPayload = await pterodactylRequest<unknown>(integration, 'application', '/servers?per_page=1');
     appTotal = paginationTotal(serversPayload) ?? 0;
     details.push(`Clé application valide : ${appTotal} serveur(s) au total`);
   }
@@ -237,31 +228,45 @@ async function overview(integration: IntegrationRecord): Promise<AdapterOverview
     throw new Error('Renseignez au moins la clé API client ou la clé API application Pterodactyl.');
   }
 
+  // Les volets client et application sont indépendants : chargement en parallèle.
+  const [clientResult, appResult] = await Promise.all([
+    hasClient
+      ? (async () => {
+          const clientServers = await fetchClientServers(integration);
+          const [resourceResult, accountName] = await Promise.all([
+            fetchClientResources(integration, clientServers),
+            pterodactylRequest<unknown>(integration, 'client', '/account').then(extractAccount).catch(() => undefined),
+          ]);
+          return { clientServers, liveCount: resourceResult.liveCount, failures: resourceResult.failures, account: accountName };
+        })()
+      : Promise.resolve(undefined),
+    hasApp
+      ? Promise.all([fetchApplicationServers(integration), fetchNodes(integration)]).then(([app, fetchedNodes]) => ({ app, nodes: fetchedNodes }))
+      : Promise.resolve(undefined),
+  ]);
+
   let servers: PanelServer[] = [];
   let nodes: PanelNode[] = [];
   let account: string | undefined;
   let clientLiveCount = 0;
   let clientFailures = 0;
-  let clientServers: PteroListServer[] = [];
   const warnings: string[] = [];
 
-  if (hasClient) {
-    clientServers = await fetchClientServers(integration);
-    const resourceResult = await fetchClientResources(integration, clientServers);
-    clientLiveCount = resourceResult.liveCount;
-    clientFailures = resourceResult.failures;
-    account = await pteroRequest<unknown>(integration, 'client', '/account').then(extractAccount).catch(() => undefined);
-    servers = clientServers as PanelServer[];
+  if (clientResult) {
+    clientLiveCount = clientResult.liveCount;
+    clientFailures = clientResult.failures;
+    account = clientResult.account;
+    servers = clientResult.clientServers as PanelServer[];
     if (clientFailures > 0) {
       warnings.push(`Ressources en direct indisponibles pour ${clientFailures} serveur(s).`);
     }
   }
 
-  if (hasApp) {
-    const app = await fetchApplicationServers(integration);
-    nodes = await fetchNodes(integration);
-    if (hasClient) {
-      const liveById = new Map(clientServers.map((server) => [server.id, server as PanelServer]));
+  if (appResult) {
+    const app = appResult.app;
+    nodes = appResult.nodes;
+    if (clientResult) {
+      const liveById = new Map(clientResult.clientServers.map((server) => [server.id, server as PanelServer]));
       const merged: PanelServer[] = app.servers.map((appServer) => {
         const live = liveById.get(appServer.id);
         if (!live) return appServer as PanelServer;
@@ -321,7 +326,7 @@ async function action(integration: IntegrationRecord, actionName: string, params
   const signal = safeString(params.signal);
   if (!serverId) throw new Error('Serveur invalide.');
   if (!['start', 'stop', 'restart', 'kill'].includes(signal)) throw new Error('Action d’alimentation non autorisée.');
-  await pteroRequest(integration, 'client', `/servers/${encodeURIComponent(serverId)}/power`, { method: 'POST', json: { signal } });
+  await pterodactylRequest(integration, 'client', `/servers/${encodeURIComponent(serverId)}/power`, { method: 'POST', json: { signal } });
   const serverName = safeString(params.serverName).slice(0, 80) || serverId;
   return { message: `${SIGNAL_LABELS[signal]} pour « ${serverName} ».` };
 }
@@ -333,7 +338,7 @@ export interface PterodactylConsoleCredentials {
 }
 
 export async function pterodactylConsoleCredentials(integration: IntegrationRecord, serverId: string): Promise<PterodactylConsoleCredentials> {
-  const payload = await pteroRequest<unknown>(integration, 'client', `/servers/${encodeURIComponent(serverId)}/websocket`);
+  const payload = await pterodactylRequest<unknown>(integration, 'client', `/servers/${encodeURIComponent(serverId)}/websocket`);
   const data = isRecord(payload) ? asRecord(payload.data) : {};
   const token = safeString(data.token);
   const socketUrl = safeString(data.socket);

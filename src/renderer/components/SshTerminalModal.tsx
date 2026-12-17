@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
+import '@xterm/xterm/css/xterm.css';
 import { RotateCw, SquareTerminal } from 'lucide-react';
 import type { IntegrationPublic, SshEvent } from '../../shared/types';
 import { Modal, ModalCloseButton } from './Modal';

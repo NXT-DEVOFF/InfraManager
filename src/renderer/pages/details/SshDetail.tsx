@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { Suspense, useState } from 'react';
 import {
   Activity,
   Clock,
@@ -11,11 +11,14 @@ import {
   SquareTerminal,
 } from 'lucide-react';
 import type { SshData } from '../../../shared/types';
-import { SshTerminalModal } from '../../components/SshTerminalModal';
 import { Badge, EmptyBlock, Meter, SectionHeader, StatCard } from '../../components/ui';
 import { useToast } from '../../components/Toast';
 import { formatBytes, formatNumber, formatPercent, formatUptime, pluralize, ratioPercent } from '../../lib/format';
+import { lazyNamed } from '../../lib/lazy';
 import type { DetailProps } from './types';
+
+// Le terminal et sa bibliothèque d’émulation sont chargés seulement à l’ouverture.
+const SshTerminalModal = lazyNamed(() => import('../../components/SshTerminalModal'), 'SshTerminalModal');
 
 export function SshDetail({ integration, data }: DetailProps<SshData>) {
   const pushToast = useToast();
@@ -188,7 +191,11 @@ export function SshDetail({ integration, data }: DetailProps<SshData>) {
         </div>
       </div>
 
-      {terminalOpen ? <SshTerminalModal integration={integration} onClose={() => setTerminalOpen(false)} /> : null}
+      {terminalOpen ? (
+        <Suspense fallback={null}>
+          <SshTerminalModal integration={integration} onClose={() => setTerminalOpen(false)} />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

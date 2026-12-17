@@ -1,4 +1,4 @@
-import type { CSSProperties, KeyboardEvent, MouseEvent } from 'react';
+import { memo, type CSSProperties, type KeyboardEvent, type MouseEvent } from 'react';
 import { ArrowRight, Pencil, Trash2 } from 'lucide-react';
 import type { IntegrationPublic, Snapshot } from '../../shared/types';
 import { KIND_META, kindStyle } from '../catalog';
@@ -17,9 +17,9 @@ interface IntegrationCardProps {
   integration: IntegrationPublic;
   snapshot?: Snapshot;
   refreshing?: boolean;
-  onOpen: () => void;
-  onEdit: () => void;
-  onDelete: () => void;
+  onOpen: (integrationId: string) => void;
+  onEdit: (integration: IntegrationPublic) => void;
+  onDelete: (integration: IntegrationPublic) => void;
 }
 
 const PROVIDER_LABELS: Record<string, string> = {
@@ -250,15 +250,16 @@ function CardSummary({ snapshot, integration }: { snapshot?: Snapshot; integrati
   );
 }
 
-export function IntegrationCard({ integration, snapshot, refreshing = false, onOpen, onEdit, onDelete }: IntegrationCardProps) {
+export const IntegrationCard = memo(function IntegrationCard({ integration, snapshot, refreshing = false, onOpen, onEdit, onDelete }: IntegrationCardProps) {
   const meta = KIND_META[integration.kind];
   const style = kindStyle(meta.color) as CSSProperties;
+  const open = () => onOpen(integration.id);
 
   const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.target !== event.currentTarget) return;
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      onOpen();
+      open();
     }
   };
   const stop = (event: MouseEvent) => event.stopPropagation();
@@ -267,7 +268,7 @@ export function IntegrationCard({ integration, snapshot, refreshing = false, onO
     <article
       className={`integration-card ${snapshot?.status === 'offline' ? 'is-offline' : ''}`}
       style={style}
-      onClick={onOpen}
+      onClick={open}
       onKeyDown={handleKeyDown}
       tabIndex={0}
       aria-label={`${integration.name} — ${meta.label}`}
@@ -280,7 +281,7 @@ export function IntegrationCard({ integration, snapshot, refreshing = false, onO
             className="integration-card-name"
             onClick={(event) => {
               event.stopPropagation();
-              onOpen();
+              open();
             }}
           >
             {integration.name}
@@ -315,14 +316,14 @@ export function IntegrationCard({ integration, snapshot, refreshing = false, onO
           Voir le détail <ArrowRight size={14} />
         </span>
         <div className="card-actions" onClick={stop}>
-          <button type="button" className="icon-btn icon-btn-sm" onClick={onEdit} aria-label={`Modifier ${integration.name}`} title="Modifier">
+          <button type="button" className="icon-btn icon-btn-sm" onClick={() => onEdit(integration)} aria-label={`Modifier ${integration.name}`} title="Modifier">
             <Pencil size={15} />
           </button>
-          <button type="button" className="icon-btn icon-btn-sm icon-btn-danger" onClick={onDelete} aria-label={`Supprimer ${integration.name}`} title="Supprimer">
+          <button type="button" className="icon-btn icon-btn-sm icon-btn-danger" onClick={() => onDelete(integration)} aria-label={`Supprimer ${integration.name}`} title="Supprimer">
             <Trash2 size={15} />
           </button>
         </div>
       </div>
     </article>
   );
-}
+});

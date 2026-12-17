@@ -1,4 +1,5 @@
-import { LayoutDashboard, ScrollText, Settings, ShieldCheck } from 'lucide-react';
+import { memo } from 'react';
+import { LayoutDashboard, Network, Rocket, ScrollText, Settings, ShieldCheck } from 'lucide-react';
 import { CATEGORY_LIST, type CategoryId } from '../catalog';
 import type { View } from '../lib/navigation';
 import { BrandMark } from './BrandMark';
@@ -13,8 +14,10 @@ interface SidebarProps {
   onNavigate: (view: View) => void;
 }
 
-export function Sidebar({ view, counts, totalIntegrations, onlineCount, offlineCount, version, onNavigate }: SidebarProps) {
+export const Sidebar = memo(function Sidebar({ view, counts, totalIntegrations, onlineCount, offlineCount, version, onNavigate }: SidebarProps) {
   const isDashboard = view.name === 'dashboard';
+  const isDeploy = view.name === 'deploy';
+  const isTools = view.name === 'tools';
   const isJournal = view.name === 'journal';
   const isSettings = view.name === 'settings';
 
@@ -41,6 +44,15 @@ export function Sidebar({ view, counts, totalIntegrations, onlineCount, offlineC
         </button>
         <button
           type="button"
+          className={`nav-item ${isDeploy ? 'active' : ''}`}
+          onClick={() => onNavigate({ name: 'deploy' })}
+          aria-current={isDeploy ? 'page' : undefined}
+        >
+          <Rocket size={18} />
+          <span>Déploiement</span>
+        </button>
+        <button
+          type="button"
           className={`nav-item ${isJournal ? 'active' : ''}`}
           onClick={() => onNavigate({ name: 'journal' })}
           aria-current={isJournal ? 'page' : undefined}
@@ -49,7 +61,18 @@ export function Sidebar({ view, counts, totalIntegrations, onlineCount, offlineC
           <span>Journal d’activité</span>
         </button>
 
-        <div className="nav-section-label nav-section-spaced">Infrastructure</div>
+        <div className="nav-section-label nav-section-spaced">Outils</div>
+        <button
+          type="button"
+          className={`nav-item ${isTools ? 'active' : ''}`}
+          onClick={() => onNavigate({ name: 'tools' })}
+          aria-current={isTools ? 'page' : undefined}
+        >
+          <Network size={18} />
+          <span>Diagnostic réseau</span>
+        </button>
+
+        <div className="nav-section-label nav-section-spaced">Services</div>
         {CATEGORY_LIST.map((category) => {
           const Icon = category.icon;
           const active = view.name === 'category' && view.categoryId === category.id;
@@ -104,4 +127,4 @@ export function Sidebar({ view, counts, totalIntegrations, onlineCount, offlineC
       </div>
     </aside>
   );
-}
+});

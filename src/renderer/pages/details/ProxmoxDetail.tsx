@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   Boxes,
+  Camera,
   Cpu,
   HardDrive,
   MemoryStick,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { ProxmoxData, ProxmoxGuest } from '../../../shared/types';
 import { useConfirm } from '../../components/Confirm';
+import { SnapshotsModal } from '../../components/SnapshotsModal';
 import { Badge, EmptyBlock, Meter, SectionHeader, StatCard, StatusPill } from '../../components/ui';
 import { useToast } from '../../components/Toast';
 import { formatBytes, formatPercent, formatUptime, pluralize, ratioPercent } from '../../lib/format';
@@ -37,6 +39,7 @@ export function ProxmoxDetail({ integration, data, onRefresh, onRefreshLater, re
   const [filter, setFilter] = useState<GuestFilter>('all');
   const [query, setQuery] = useState('');
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [snapshotTarget, setSnapshotTarget] = useState<ProxmoxGuest | null>(null);
 
   const summary = useMemo(() => {
     const nodesOnline = data.nodes.filter((node) => node.status === 'online').length;
@@ -314,6 +317,15 @@ export function ProxmoxDetail({ integration, data, onRefresh, onRefreshLater, re
                       </td>
                       <td>
                         <div className="row-actions">
+                          <button
+                            type="button"
+                            className="table-action-btn is-snapshot"
+                            title="Sauvegardes"
+                            aria-label={`Sauvegardes de ${guest.name}`}
+                            onClick={() => setSnapshotTarget(guest)}
+                          >
+                            <Camera size={15} />
+                          </button>
                           {busy ? (
                             <span className="row-working"><span className="mini-spinner" /> Envoi…</span>
                           ) : running ? (
@@ -347,8 +359,18 @@ export function ProxmoxDetail({ integration, data, onRefresh, onRefreshLater, re
         <div className="table-footnote">
           <span>Arrêt propre : le système invité termine ses tâches avant de s’éteindre.</span>
           <span>Arrêt forcé : extinction immédiate, équivalente à une coupure d’alimentation.</span>
+          <span><Camera size={13} /> Sauvegardes : créez et restaurez un instantané du disque.</span>
         </div>
       </section>
+
+      {snapshotTarget ? (
+        <SnapshotsModal
+          integration={integration}
+          guest={snapshotTarget}
+          onClose={() => setSnapshotTarget(null)}
+          onRefresh={onRefresh}
+        />
+      ) : null}
     </div>
   );
 }

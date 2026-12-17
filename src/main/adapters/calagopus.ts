@@ -13,6 +13,7 @@ import {
 } from '../http';
 import type { Adapter, AdapterAction, AdapterOverview, AdapterTest } from './types';
 import {
+  fetchPaged,
   isRecord,
   mbToBytes,
   normalizeServerState,
@@ -98,24 +99,30 @@ function mapServer(raw: unknown): CalagopusServer | null {
   };
 }
 
+function calagopusPageOf(payload: unknown): { list: unknown[]; total: number; perPage: number } {
+  const record = asRecord(payload);
+  const pagination = isRecord(record.servers) ? record.servers : record;
+  const list = Array.isArray(pagination.data) ? pagination.data : Array.isArray(payload) ? payload : [];
+  const total = safeNumber(pagination.total) ?? list.length;
+  const perPage = safeNumber(pagination.per_page) ?? 100;
+  return { list, total, perPage };
+}
+
 async function fetchServers(integration: IntegrationRecord): Promise<CalagopusServer[]> {
+  const payloads = await fetchPaged(
+    (page) => calagopusRequest<unknown>(integration, `/api/client/servers?page=${page}&per_page=100`),
+    (first) => {
+      const { total, perPage } = calagopusPageOf(first);
+      return Math.ceil(total / Math.max(perPage, 1));
+    },
+  );
   const servers: CalagopusServer[] = [];
-  let page = 1;
-  let totalPages = 1;
-  do {
-    const payload = await calagopusRequest<unknown>(integration, `/api/client/servers?page=${page}&per_page=100`);
-    const record = asRecord(payload);
-    const pagination = isRecord(record.servers) ? record.servers : record;
-    const list = Array.isArray(pagination.data) ? pagination.data : Array.isArray(payload) ? payload : [];
-    for (const raw of list) {
+  for (const payload of payloads) {
+    for (const raw of calagopusPageOf(payload).list) {
       const server = mapServer(raw);
       if (server) servers.push(server);
     }
-    const total = safeNumber(pagination.total) ?? servers.length;
-    const perPage = safeNumber(pagination.per_page) ?? 100;
-    totalPages = Math.max(1, Math.min(Math.ceil(total / Math.max(perPage, 1)), 5));
-    page += 1;
-  } while (page <= totalPages);
+  }
   return servers;
 }
 

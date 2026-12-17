@@ -68,7 +68,7 @@ async function authHeaders(integration: IntegrationRecord): Promise<Record<strin
   return { Authorization: `PVEAPIToken=${tokenId}=${tokenSecret}` };
 }
 
-async function pveRequest<T>(integration: IntegrationRecord, path: string, method = 'GET', retry = true): Promise<T> {
+export async function proxmoxRequest<T>(integration: IntegrationRecord, path: string, method = 'GET', retry = true): Promise<T> {
   const headers = { ...(await authHeaders(integration)), Accept: 'application/json' };
   const response: HttpResponse = await request(joinUrl(baseUrl(integration), `/api2/json${path}`), {
     method,
@@ -78,7 +78,28 @@ async function pveRequest<T>(integration: IntegrationRecord, path: string, metho
   });
   if (response.status === 401 && retry && cfgStr(integration, 'authMode', 'token') === 'password') {
     ticketCache.delete(integration.id);
-    return pveRequest<T>(integration, path, method, false);
+    return proxmoxRequest<T>(integration, path, method, false);
+  }
+  ensureOk(response, 'Requête Proxmox');
+  const payload = parseJson<{ data?: T }>(response);
+  return payload?.data as T;
+}
+
+/** Envoie un formulaire POST/DELETE à l’API Proxmox et renvoie la propriété « data ». */
+export async function proxmoxForm<T>(integration: IntegrationRecord, path: string, form: Record<string, string>, method = 'POST'): Promise<T> {
+  const send = async () => {
+    const headers = { ...(await authHeaders(integration)), Accept: 'application/json' };
+    return request(joinUrl(baseUrl(integration), `/api2/json${path}`), {
+      method,
+      headers,
+      form,
+      ignoreTls: cfgBool(integration, 'ignoreTls'),
+    });
+  };
+  let response = await send();
+  if (response.status === 401 && cfgStr(integration, 'authMode', 'token') === 'password') {
+    ticketCache.delete(integration.id);
+    response = await send();
   }
   ensureOk(response, 'Requête Proxmox');
   const payload = parseJson<{ data?: T }>(response);
@@ -125,7 +146,7 @@ function normalizeGuest(raw: unknown, forcedType?: 'qemu' | 'lxc', forcedNode?: 
 
 async function loadGuests(integration: IntegrationRecord, nodes: ProxmoxNode[]): Promise<ProxmoxGuest[]> {
   try {
-    const resources = await pveRequest<unknown[]>(integration, '/cluster/resources?type=vm');
+    const resources = await proxmoxRequest<unknown[]>(integration, '/cluster/resources?type=vm');
     if (Array.isArray(resources)) {
       return resources
         .map((entry) => normalizeGuest(entry))
@@ -144,7 +165,7 @@ async function loadGuests(integration: IntegrationRecord, nodes: ProxmoxNode[]):
     const encodedNode = encodeURIComponent(node.node);
     for (const type of ['qemu', 'lxc'] as const) {
       try {
-        const list = await pveRequest<unknown[]>(integration, `/nodes/${encodedNode}/${type}`);
+        const list = await proxmoxRequest<unknown[]>(integration, `/nodes/${encodedNode}/${type}`);
         successCount += 1;
         if (Array.isArray(list)) {
           for (const entry of list) {
@@ -165,8 +186,8 @@ async function loadGuests(integration: IntegrationRecord, nodes: ProxmoxNode[]):
 
 async function test(integration: IntegrationRecord): Promise<AdapterTest> {
   const started = Date.now();
-  const version = await pveRequest<{ version?: string; release?: string }>(integration, '/version');
-  const nodes = await pveRequest<unknown[]>(integration, '/nodes');
+  const version = await proxmoxRequest<{ version?: string; release?: string }>(integration, '/version');
+  const nodes = await proxmoxRequest<unknown[]>(integration, '/nodes');
   const nodeList = Array.isArray(nodes) ? nodes.map(normalizeNode) : [];
   const online = nodeList.filter((node) => node.status === 'online').length;
   const versionLabel = [version?.version, version?.release ? `(${version.release})` : ''].filter(Boolean).join(' ');
@@ -185,8 +206,8 @@ async function test(integration: IntegrationRecord): Promise<AdapterTest> {
 
 async function overview(integration: IntegrationRecord): Promise<AdapterOverview> {
   const [nodesRaw, versionResult] = await Promise.all([
-    pveRequest<unknown[]>(integration, '/nodes'),
-    pveRequest<{ version?: string; release?: string }>(integration, '/version').catch(() => undefined),
+    proxmoxRequest<unknown[]>(integration, '/nodes'),
+    proxmoxRequest<{ version?: string; release?: string }>(integration, '/version').catch(() => undefined),
   ]);
   const nodes = (Array.isArray(nodesRaw) ? nodesRaw : []).map(normalizeNode).filter((node) => node.node);
   if (nodes.length === 0) throw new Error('Aucun nœud Proxmox retourné. Vérifiez les permissions du jeton.');
@@ -220,7 +241,7 @@ async function action(integration: IntegrationRecord, actionName: string, params
   if (type !== 'qemu' && type !== 'lxc') throw new Error('Type de ressource Proxmox invalide.');
   if (!['start', 'shutdown', 'stop', 'reboot'].includes(operation)) throw new Error('Opération d’alimentation non autorisée.');
   const encodedNode = encodeURIComponent(node);
-  await pveRequest(integration, `/nodes/${encodedNode}/${type}/${vmid}/status/${operation}`, 'POST');
+  await proxmoxRequest(integration, `/nodes/${encodedNode}/${type}/${vmid}/status/${operation}`, 'POST');
   const guestName = safeString(params.guestName).slice(0, 80) || `${type === 'qemu' ? 'VM' : 'conteneur'} ${vmid}`;
   return {
     message: `${POWER_LABELS[operation]} pour « ${guestName} » (${node}).`,

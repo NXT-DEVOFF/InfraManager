@@ -131,48 +131,216 @@ interface ExecResult {
   code: number;
 }
 
-export async function execSsh(integration: IntegrationRecord, command: string, timeoutMs = 20000): Promise<ExecResult> {
-  const client = await connectSsh(integration);
+class SshExecFailure extends Error {
+  readonly retryable: boolean;
+
+  constructor(message: string, retryable: boolean) {
+    super(message);
+    this.name = 'SshExecFailure';
+    this.retryable = retryable;
+  }
+}
+
+interface PooledSshConnection {
+  integrationId: string;
+  client: Client;
+  idleTimer?: NodeJS.Timeout;
+}
+
+interface PendingConnection {
+  token: object;
+  promise: Promise<PooledSshConnection>;
+}
+
+const SSH_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
+const sshPool = new Map<string, PooledSshConnection>();
+const sshPending = new Map<string, PendingConnection>();
+
+function disposeEntry(entry: PooledSshConnection): void {
+  if (entry.idleTimer) {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = undefined;
+  }
+  if (sshPool.get(entry.integrationId) === entry) sshPool.delete(entry.integrationId);
+  try {
+    entry.client.end();
+  } catch {
+    // Fermeture de connexion : les erreurs sont ignorées.
+  }
+}
+
+function armIdleTimer(entry: PooledSshConnection): void {
+  if (entry.idleTimer) clearTimeout(entry.idleTimer);
+  entry.idleTimer = setTimeout(() => disposeEntry(entry), SSH_IDLE_TIMEOUT_MS);
+  entry.idleTimer.unref();
+}
+
+/** Ferme la connexion SSH en cache d’une intégration (modification ou suppression). */
+export function closeSshConnection(integrationId: string): void {
+  const pending = sshPending.get(integrationId);
+  if (pending) {
+    // Connexion en cours d’établissement : elle est abandonnée dès qu’elle aboutit.
+    sshPending.delete(integrationId);
+    void pending.promise.catch(() => undefined);
+  }
+  const entry = sshPool.get(integrationId);
+  if (entry) disposeEntry(entry);
+}
+
+/** Ferme toutes les connexions SSH en cache (fermeture de l’application). */
+export function closeAllSshConnections(): void {
+  for (const integrationId of new Set([...sshPool.keys(), ...sshPending.keys()])) closeSshConnection(integrationId);
+}
+
+function startConnection(integration: IntegrationRecord): Promise<PooledSshConnection> {
+  const id = integration.id;
+  const token = {};
+  const promise = (async (): Promise<PooledSshConnection> => {
+    const client = await connectSsh(integration);
+    if (sshPending.get(id)?.token !== token) {
+      // Intégration modifiée ou supprimée pendant la connexion : cette connexion est abandonnée.
+      try {
+        client.end();
+      } catch {
+        // Fermeture de connexion : les erreurs sont ignorées.
+      }
+      throw new Error('Connexion SSH annulée : l’intégration a été modifiée ou supprimée.');
+    }
+    const entry: PooledSshConnection = { integrationId: id, client };
+    sshPool.set(id, entry);
+    armIdleTimer(entry);
+    const drop = () => {
+      if (entry.idleTimer) {
+        clearTimeout(entry.idleTimer);
+        entry.idleTimer = undefined;
+      }
+      if (sshPool.get(id) === entry) sshPool.delete(id);
+    };
+    client.on('close', drop);
+    client.on('end', drop);
+    client.on('error', drop);
+    return entry;
+  })();
+  const pending: PendingConnection = { token, promise };
+  sshPending.set(id, pending);
+  const clearPending = () => {
+    if (sshPending.get(id) === pending) sshPending.delete(id);
+  };
+  promise.then(clearPending, clearPending);
+  return promise;
+}
+
+/**
+ * Réutilise la connexion SSH d’une intégration : les actualisations successives
+ * évitent une nouvelle poignée de main SSH complète. Un seul établissement est
+ * en cours à la fois par intégration.
+ */
+async function getPooledSshClient(integration: IntegrationRecord): Promise<Client> {
+  const id = integration.id;
+  const existing = sshPool.get(id);
+  if (existing) {
+    armIdleTimer(existing);
+    return existing.client;
+  }
+  const existingPending = sshPending.get(id);
+  const promise = existingPending ? existingPending.promise : startConnection(integration);
+  const entry = await promise;
+  armIdleTimer(entry);
+  return entry.client;
+}
+
+function runCommand(client: Client, target: string, command: string, timeoutMs: number): Promise<ExecResult> {
   return new Promise<ExecResult>((resolve, reject) => {
     let settled = false;
-    const finish = (error: Error | null, result?: ExecResult) => {
+    let onClientError: (error: Error) => void = () => undefined;
+    const finish = (failure: SshExecFailure | null, result?: ExecResult) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      client.end();
-      if (error) reject(error);
+      client.removeListener('error', onClientError);
+      if (failure) reject(failure);
       else resolve(result as ExecResult);
     };
-    const timer = setTimeout(() => finish(new Error('La commande SSH a dépassé le délai d’attente.')), timeoutMs);
-    client.on('error', (error) => finish(new Error(describeSshError(error, sshTargetLabel(integration)))));
-    client.exec(command, (error, stream) => {
-      if (error) {
-        finish(new Error(describeSshError(error, sshTargetLabel(integration))));
-        return;
-      }
-      const stdout: Buffer[] = [];
-      const stderr: Buffer[] = [];
-      let size = 0;
-      stream.on('data', (chunk: Buffer) => {
-        size += chunk.length;
-        if (size > 512 * 1024) return;
-        stdout.push(chunk);
-      });
-      stream.stderr.on('data', (chunk: Buffer) => {
-        size += chunk.length;
-        if (size > 512 * 1024) return;
-        stderr.push(chunk);
-      });
-      stream.on('close', (code: number | null) => {
-        finish(null, {
-          stdout: Buffer.concat(stdout).toString('utf8'),
-          stderr: Buffer.concat(stderr).toString('utf8'),
-          code: code ?? 0,
+    const timer = setTimeout(() => finish(new SshExecFailure('La commande SSH a dépassé le délai d’attente.', false)), timeoutMs);
+    onClientError = (error: Error) => finish(new SshExecFailure(describeSshError(error, target), true));
+    client.on('error', onClientError);
+    try {
+      client.exec(command, (error, stream) => {
+        if (error) {
+          finish(new SshExecFailure(describeSshError(error, target), true));
+          return;
+        }
+        const stdout: Buffer[] = [];
+        const stderr: Buffer[] = [];
+        let size = 0;
+        stream.on('data', (chunk: Buffer) => {
+          size += chunk.length;
+          if (size > 512 * 1024) return;
+          stdout.push(chunk);
         });
+        stream.stderr.on('data', (chunk: Buffer) => {
+          size += chunk.length;
+          if (size > 512 * 1024) return;
+          stderr.push(chunk);
+        });
+        stream.on('close', (code: number | null) => {
+          finish(null, {
+            stdout: Buffer.concat(stdout).toString('utf8'),
+            stderr: Buffer.concat(stderr).toString('utf8'),
+            code: code ?? 0,
+          });
+        });
+        stream.on('error', (streamError: Error) => finish(new SshExecFailure(`Flux SSH interrompu : ${streamError.message}`, true)));
       });
-      stream.on('error', (streamError: Error) => finish(new Error(`Flux SSH interrompu : ${streamError.message}`)));
-    });
+    } catch (error) {
+      // ssh2 lève une erreur synchrone si la connexion n’est plus ouverte.
+      finish(new SshExecFailure(describeSshError(error, target), true));
+    }
   });
+}
+
+/** Connexion ponctuelle, fermée à la fin : utilisée par le test de connexion. */
+async function execSshOnce(integration: IntegrationRecord, command: string, timeoutMs: number): Promise<ExecResult> {
+  const client = await connectSsh(integration);
+  try {
+    return await runCommand(client, sshTargetLabel(integration), command, timeoutMs);
+  } finally {
+    try {
+      client.end();
+    } catch {
+      // Fermeture de connexion : les erreurs sont ignorées.
+    }
+  }
+}
+
+async function execOnPooledConnection(integration: IntegrationRecord, command: string, timeoutMs: number): Promise<ExecResult> {
+  const client = await getPooledSshClient(integration);
+  try {
+    return await runCommand(client, sshTargetLabel(integration), command, timeoutMs);
+  } catch (error) {
+    // Connexion en cache devenue inutilisable : on la ferme, la prochaine requête se reconnecte.
+    // Si une autre commande partage cette connexion, elle échoue aussi puis retente une fois.
+    const entry = sshPool.get(integration.id);
+    if (entry && entry.client === client) disposeEntry(entry);
+    throw error;
+  }
+}
+
+/**
+ * Exécute une commande via la connexion SSH en cache de l’intégration.
+ * Si une connexion réutilisée échoue (serveur redémarré, réseau coupé), une seule
+ * nouvelle tentative est faite sur une connexion neuve.
+ */
+export async function execSsh(integration: IntegrationRecord, command: string, timeoutMs = 20000): Promise<ExecResult> {
+  const reused = sshPool.has(integration.id);
+  try {
+    return await execOnPooledConnection(integration, command, timeoutMs);
+  } catch (error) {
+    if (reused && error instanceof SshExecFailure && error.retryable) {
+      return execOnPooledConnection(integration, command, timeoutMs);
+    }
+    throw error;
+  }
 }
 
 function parseSections(stdout: string): Record<string, string> {
@@ -244,7 +412,8 @@ function parseSshData(integration: IntegrationRecord, sections: Record<string, s
 
 async function test(integration: IntegrationRecord): Promise<AdapterTest> {
   const started = Date.now();
-  const result = await execSsh(integration, "printf 'IM_OK '; uname -sr 2>/dev/null || uname -s", 15000);
+  // Test de connexion : toujours une connexion neuve, jamais la connexion en cache.
+  const result = await execSshOnce(integration, "printf 'IM_OK '; uname -sr 2>/dev/null || uname -s", 15000);
   const output = result.stdout.trim();
   if (!output.includes('IM_OK')) {
     throw new Error(result.stderr.trim() || 'Le shell distant n’a pas répondu correctement.');

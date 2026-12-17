@@ -42,6 +42,28 @@ interface IntegrationsFile {
 const DEFAULT_SETTINGS: AppSettings = { autoRefreshSeconds: 60 };
 const ALLOWED_REFRESH = [0, 30, 60, 120, 300];
 const MAX_ACTIVITY = 400;
+const WRITE_RETRY_DELAYS = [30, 80, 160];
+
+/** Attente très courte et bloquante : laisse passer un verrou passager (antivirus, indexeur Windows). */
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function retryTransient<T>(action: () => T): T {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= WRITE_RETRY_DELAYS.length; attempt += 1) {
+    try {
+      return action();
+    } catch (error) {
+      lastError = error;
+      const code = (error as NodeJS.ErrnoException | undefined)?.code ?? '';
+      const transient = code === 'EPERM' || code === 'EBUSY' || code === 'EACCES' || code === 'ENOTEMPTY';
+      if (!transient || attempt === WRITE_RETRY_DELAYS.length) break;
+      sleepSync(WRITE_RETRY_DELAYS[attempt]);
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Écriture impossible.');
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -125,6 +147,8 @@ export class JsonStore {
   private integrations: StoredIntegration[];
   private settings: AppSettings;
   private activity: ActivityEntry[];
+  private activityTimer: NodeJS.Timeout | null = null;
+  private activityDirty = false;
 
   constructor(dataDir: string, private readonly cipher: Cipher) {
     fs.mkdirSync(dataDir, { recursive: true });
@@ -137,27 +161,66 @@ export class JsonStore {
   }
 
   private readJsonFile<T>(file: string, validate: (value: unknown) => T | null, fallback: T): T {
-    if (!fs.existsSync(file)) return fallback;
-    try {
-      const parsed: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
-      const valid = validate(parsed);
-      if (valid !== null) return valid;
-    } catch {
-      // Fall through to quarantine the unreadable file.
+    const parseFile = (candidate: string): T | null => {
+      try {
+        if (!fs.existsSync(candidate)) return null;
+        const parsed: unknown = JSON.parse(fs.readFileSync(candidate, 'utf8'));
+        return validate(parsed);
+      } catch {
+        return null;
+      }
+    };
+
+    const valid = parseFile(file);
+    if (valid !== null) return valid;
+
+    // Fichier principal absent ou illisible : on tente la dernière sauvegarde connue.
+    const backup = parseFile(`${file}.bak`);
+    if (fs.existsSync(file)) {
+      try {
+        fs.renameSync(file, `${file}.corrupt-${Date.now()}`);
+      } catch {
+        // Fichier illisible non déplaçable : la sauvegarde reste la référence.
+      }
     }
-    try {
-      const backup = `${file}.corrupt-${Date.now()}`;
-      fs.renameSync(file, backup);
-    } catch {
-      // Ignore quarantine failures.
+    if (backup !== null) {
+      try {
+        fs.copyFileSync(`${file}.bak`, file);
+      } catch {
+        // La restauration sur disque est facultative : les données de la sauvegarde sont déjà chargées.
+      }
+      return backup;
     }
     return fallback;
   }
 
-  private writeJson(file: string, value: unknown): void {
+  private writeJson(file: string, value: unknown, pretty = true): void {
     const temp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(temp, JSON.stringify(value, null, 2), { encoding: 'utf8', mode: 0o600 });
-    fs.renameSync(temp, file);
+    const backup = `${file}.bak`;
+    // Le journal est écrit sans indentation : fichier plus léger et écriture plus rapide.
+    const data = pretty ? JSON.stringify(value, null, 2) : JSON.stringify(value);
+    try {
+      retryTransient(() => fs.writeFileSync(temp, data, { encoding: 'utf8', mode: 0o600 }));
+      // Conserve la dernière version saine avant de remplacer le fichier principal.
+      // Seul un fichier principal lisible devient la sauvegarde : un fichier corrompu
+      // ne doit jamais écraser une sauvegarde valide.
+      if (fs.existsSync(file)) {
+        try {
+          JSON.parse(fs.readFileSync(file, 'utf8'));
+          retryTransient(() => fs.copyFileSync(file, backup));
+        } catch {
+          // Fichier courant illisible ou copie impossible : la sauvegarde existante reste intacte.
+        }
+      }
+      retryTransient(() => fs.renameSync(temp, file));
+    } catch (error) {
+      try {
+        fs.rmSync(temp, { force: true });
+      } catch {
+        // Nettoyage facultatif du fichier temporaire.
+      }
+      throw error;
+    }
   }
 
   private readIntegrations(): StoredIntegration[] {
@@ -189,8 +252,8 @@ export class JsonStore {
     );
   }
 
-  private persistIntegrations(): void {
-    const payload: IntegrationsFile = { version: 1, integrations: this.integrations };
+  private persistIntegrations(list: StoredIntegration[]): void {
+    const payload: IntegrationsFile = { version: 1, integrations: list };
     this.writeJson(this.integrationsFile, payload);
   }
 
@@ -303,8 +366,11 @@ export class JsonStore {
         secretsEnc,
         updatedAt: now,
       };
-      this.integrations[index] = updated;
-      this.persistIntegrations();
+      // L’état en mémoire n’est remplacé qu’après une écriture réussie sur le disque.
+      const next = [...this.integrations];
+      next[index] = updated;
+      this.persistIntegrations(next);
+      this.integrations = next;
       return this.toPublic(updated);
     }
 
@@ -323,16 +389,17 @@ export class JsonStore {
       createdAt: now,
       updatedAt: now,
     };
-    this.integrations.push(created);
-    this.persistIntegrations();
+    const next = [...this.integrations, created];
+    this.persistIntegrations(next);
+    this.integrations = next;
     return this.toPublic(created);
   }
 
   removeIntegration(id: string): void {
-    const before = this.integrations.length;
-    this.integrations = this.integrations.filter((item) => item.id !== id);
-    if (this.integrations.length === before) throw new Error('Intégration introuvable.');
-    this.persistIntegrations();
+    const next = this.integrations.filter((item) => item.id !== id);
+    if (next.length === this.integrations.length) throw new Error('Intégration introuvable.');
+    this.persistIntegrations(next);
+    this.integrations = next;
   }
 
   buildTestRecord(input: TestIntegrationInput): IntegrationRecord {
@@ -378,8 +445,9 @@ export class JsonStore {
   saveSettings(raw: AppSettings): AppSettings {
     const seconds = typeof raw?.autoRefreshSeconds === 'number' ? raw.autoRefreshSeconds : DEFAULT_SETTINGS.autoRefreshSeconds;
     if (!ALLOWED_REFRESH.includes(seconds)) throw new Error('Intervalle d’actualisation invalide.');
-    this.settings = { autoRefreshSeconds: seconds };
-    this.writeJson(this.settingsFile, this.settings);
+    const next: AppSettings = { autoRefreshSeconds: seconds };
+    this.writeJson(this.settingsFile, next);
+    this.settings = next;
     return { ...this.settings };
   }
 
@@ -400,15 +468,42 @@ export class JsonStore {
     };
     this.activity.unshift(record);
     if (this.activity.length > MAX_ACTIVITY) this.activity.length = MAX_ACTIVITY;
+    this.scheduleActivityPersist();
+  }
+
+  /** Regroupe les écritures du journal pour éviter un accès disque à chaque entrée. */
+  private scheduleActivityPersist(): void {
+    this.activityDirty = true;
+    if (this.activityTimer) return;
+    this.activityTimer = setTimeout(() => {
+      this.activityTimer = null;
+      this.flush();
+    }, 250);
+  }
+
+  /** Écrit immédiatement le journal en attente (appelé à la fermeture de l’application). */
+  flush(): void {
+    if (this.activityTimer) {
+      clearTimeout(this.activityTimer);
+      this.activityTimer = null;
+    }
+    if (!this.activityDirty) return;
     try {
-      this.writeJson(this.activityFile, this.activity);
+      this.writeJson(this.activityFile, this.activity, false);
+      this.activityDirty = false;
     } catch {
-      // A journal write failure must never block an infrastructure action.
+      // Un échec d’écriture du journal ne doit jamais bloquer une action d’infrastructure.
+      // La marque « à écrire » reste posée : le prochain passage réessaiera.
     }
   }
 
   clearActivity(): void {
+    if (this.activityTimer) {
+      clearTimeout(this.activityTimer);
+      this.activityTimer = null;
+    }
+    this.writeJson(this.activityFile, [], false);
+    this.activityDirty = false;
     this.activity = [];
-    this.writeJson(this.activityFile, this.activity);
   }
 }

@@ -69,12 +69,14 @@ export function JournalPage({ activity, onClear, onOpenIntegration }: JournalPag
 
   const groups = useMemo(() => {
     const grouped: { key: string; label: string; items: ActivityEntry[] }[] = [];
+    const byKey = new Map<string, { key: string; label: string; items: ActivityEntry[] }>();
     for (const entry of filtered) {
       const date = new Date(entry.ts);
       const key = dayKey(date);
-      let group = grouped.find((item) => item.key === key);
+      let group = byKey.get(key);
       if (!group) {
         group = { key, label: dayLabel(date), items: [] };
+        byKey.set(key, group);
         grouped.push(group);
       }
       group.items.push(entry);

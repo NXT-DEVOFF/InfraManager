@@ -1,16 +1,20 @@
+import { Suspense } from 'react';
 import { AlertTriangle, ArrowLeft, ExternalLink, Pencil, RefreshCw, Trash2, WifiOff } from 'lucide-react';
 import type { IntegrationPublic, Snapshot } from '../../shared/types';
 import { KIND_META, kindStyle } from '../catalog';
 import { InlineNotice, KindIcon, Skeleton, Spinner, StatusPill } from '../components/ui';
 import { useToast } from '../components/Toast';
 import { displayHost, formatLatency, formatRelative } from '../lib/format';
-import { ProxmoxDetail } from './details/ProxmoxDetail';
-import { PanelDetail } from './details/PanelDetail';
-import { DockerDetail } from './details/DockerDetail';
-import { SshDetail } from './details/SshDetail';
-import { DiscordBotDetail } from './details/DiscordBotDetail';
-import { WebhookDetail } from './details/WebhookDetail';
-import { HttpDetail } from './details/HttpDetail';
+import { lazyNamed } from '../lib/lazy';
+
+// Chaque type de détail est chargé uniquement quand l’intégration est ouverte.
+const ProxmoxDetail = lazyNamed(() => import('./details/ProxmoxDetail'), 'ProxmoxDetail');
+const PanelDetail = lazyNamed(() => import('./details/PanelDetail'), 'PanelDetail');
+const DockerDetail = lazyNamed(() => import('./details/DockerDetail'), 'DockerDetail');
+const SshDetail = lazyNamed(() => import('./details/SshDetail'), 'SshDetail');
+const DiscordBotDetail = lazyNamed(() => import('./details/DiscordBotDetail'), 'DiscordBotDetail');
+const WebhookDetail = lazyNamed(() => import('./details/WebhookDetail'), 'WebhookDetail');
+const HttpDetail = lazyNamed(() => import('./details/HttpDetail'), 'HttpDetail');
 
 interface IntegrationPageProps {
   integration: IntegrationPublic;
@@ -241,21 +245,23 @@ export function IntegrationPage({
               {snapshot.warning}
             </InlineNotice>
           ) : null}
-          {snapshot.data.kind === 'proxmox' ? (
-            <ProxmoxDetail integration={integration} data={snapshot.data} snapshot={snapshot} refreshing={refreshing} onRefresh={onRefresh} onRefreshLater={onRefreshLater} />
-          ) : snapshot.data.kind === 'panel' ? (
-            <PanelDetail integration={integration} data={snapshot.data} snapshot={snapshot} refreshing={refreshing} onRefresh={onRefresh} onRefreshLater={onRefreshLater} />
-          ) : snapshot.data.kind === 'docker' ? (
-            <DockerDetail integration={integration} data={snapshot.data} snapshot={snapshot} refreshing={refreshing} onRefresh={onRefresh} onRefreshLater={onRefreshLater} />
-          ) : snapshot.data.kind === 'ssh' ? (
-            <SshDetail integration={integration} data={snapshot.data} snapshot={snapshot} refreshing={refreshing} onRefresh={onRefresh} onRefreshLater={onRefreshLater} />
-          ) : snapshot.data.kind === 'discord_bot' ? (
-            <DiscordBotDetail integration={integration} data={snapshot.data} snapshot={snapshot} refreshing={refreshing} onRefresh={onRefresh} onRefreshLater={onRefreshLater} />
-          ) : snapshot.data.kind === 'discord_webhook' ? (
-            <WebhookDetail integration={integration} data={snapshot.data} snapshot={snapshot} refreshing={refreshing} onRefresh={onRefresh} onRefreshLater={onRefreshLater} />
-          ) : (
-            <HttpDetail integration={integration} data={snapshot.data} snapshot={snapshot} refreshing={refreshing} onRefresh={onRefresh} onRefreshLater={onRefreshLater} />
-          )}
+          <Suspense fallback={<DetailSkeleton />}>
+            {snapshot.data.kind === 'proxmox' ? (
+              <ProxmoxDetail integration={integration} data={snapshot.data} snapshot={snapshot} refreshing={refreshing} onRefresh={onRefresh} onRefreshLater={onRefreshLater} />
+            ) : snapshot.data.kind === 'panel' ? (
+              <PanelDetail integration={integration} data={snapshot.data} snapshot={snapshot} refreshing={refreshing} onRefresh={onRefresh} onRefreshLater={onRefreshLater} />
+            ) : snapshot.data.kind === 'docker' ? (
+              <DockerDetail integration={integration} data={snapshot.data} snapshot={snapshot} refreshing={refreshing} onRefresh={onRefresh} onRefreshLater={onRefreshLater} />
+            ) : snapshot.data.kind === 'ssh' ? (
+              <SshDetail integration={integration} data={snapshot.data} snapshot={snapshot} refreshing={refreshing} onRefresh={onRefresh} onRefreshLater={onRefreshLater} />
+            ) : snapshot.data.kind === 'discord_bot' ? (
+              <DiscordBotDetail integration={integration} data={snapshot.data} snapshot={snapshot} refreshing={refreshing} onRefresh={onRefresh} onRefreshLater={onRefreshLater} />
+            ) : snapshot.data.kind === 'discord_webhook' ? (
+              <WebhookDetail integration={integration} data={snapshot.data} snapshot={snapshot} refreshing={refreshing} onRefresh={onRefresh} onRefreshLater={onRefreshLater} />
+            ) : (
+              <HttpDetail integration={integration} data={snapshot.data} snapshot={snapshot} refreshing={refreshing} onRefresh={onRefresh} onRefreshLater={onRefreshLater} />
+            )}
+          </Suspense>
         </>
       ) : (
         <div className="card">

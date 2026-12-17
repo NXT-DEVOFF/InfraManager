@@ -21,6 +21,8 @@ export interface RequestOptions {
   timeoutMs?: number;
   maxBytes?: number;
   followRedirects?: boolean;
+  /** Ne lit que les en-têtes puis ferme la connexion, sans télécharger le corps. */
+  headersOnly?: boolean;
 }
 
 const MAX_REDIRECTS = 5;
@@ -46,17 +48,39 @@ function describeNetworkError(error: NodeJS.ErrnoException, timedOut: boolean, t
   return error.message || 'Erreur réseau inconnue.';
 }
 
-function decompress(buffer: Buffer, encoding: string | undefined, maxBytes: number): Buffer {
-  if (!encoding) return buffer;
+function decompress(buffer: Buffer, encoding: string | undefined, maxBytes: number): Promise<Buffer> {
+  // Un corps vide (HEAD, 204, 304) peut porter un en-tête Content-Encoding sans données à décompresser.
+  if (!encoding || buffer.length === 0) return Promise.resolve(buffer);
   const value = encoding.toLowerCase();
-  try {
-    if (value === 'gzip' || value === 'x-gzip') return zlib.gunzipSync(buffer, { maxOutputLength: maxBytes });
-    if (value === 'deflate') return zlib.inflateSync(buffer, { maxOutputLength: maxBytes });
-    if (value === 'br') return zlib.brotliDecompressSync(buffer, { maxOutputLength: maxBytes });
-  } catch {
-    throw new Error('La réponse compressée du serveur est illisible.');
-  }
-  return buffer;
+  const options = { maxOutputLength: maxBytes };
+  const run = (done: (error: Error | null, result: Buffer) => void) => {
+    if (value === 'gzip' || value === 'x-gzip') zlib.gunzip(buffer, options, done);
+    else if (value === 'deflate') zlib.inflate(buffer, options, done);
+    else if (value === 'br') zlib.brotliDecompress(buffer, options, done);
+    else done(null, buffer);
+  };
+  return new Promise((resolve, reject) => {
+    run((error, result) => {
+      if (error) reject(new Error('La réponse compressée du serveur est illisible.'));
+      else resolve(result);
+    });
+  });
+}
+
+function makeResponse(status: number, statusText: string, headers: http.IncomingHttpHeaders, buffer: Buffer, url: string): HttpResponse {
+  let textCache: string | undefined;
+  return {
+    status,
+    statusText,
+    headers,
+    buffer,
+    url,
+    // Le texte n’est décodé que s’il est lu (les réponses binaires évitent une conversion inutile).
+    get text(): string {
+      if (textCache === undefined) textCache = buffer.toString('utf8');
+      return textCache;
+    },
+  };
 }
 
 function singleRequest(url: URL, method: string, headers: Record<string, string>, body: Buffer | undefined, options: RequestOptions): Promise<HttpResponse> {
@@ -67,9 +91,12 @@ function singleRequest(url: URL, method: string, headers: Record<string, string>
   return new Promise<HttpResponse>((resolve, reject) => {
     let settled = false;
     let timedOut = false;
+    const timeoutError = () =>
+      new Error(describeNetworkError(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }), true, timeoutMs));
     const fail = (error: Error) => {
       if (settled) return;
       settled = true;
+      clearTimeout(deadlineTimer);
       reject(error);
     };
 
@@ -85,7 +112,18 @@ function singleRequest(url: URL, method: string, headers: Record<string, string>
       requestOptions.rejectUnauthorized = !options.ignoreTls;
     }
 
+    // Délai total (et pas seulement d’inactivité) : même un serveur qui envoie quelques octets au compte-gouttes
+    // ne peut pas bloquer indéfiniment une actualisation.
+    let deadlineTimer: NodeJS.Timeout | undefined;
     const req = transport.request(requestOptions, (res) => {
+      if (options.headersOnly) {
+        settled = true;
+        clearTimeout(deadlineTimer);
+        resolve(makeResponse(res.statusCode ?? 0, res.statusMessage ?? '', res.headers, Buffer.alloc(0), url.toString()));
+        res.resume();
+        req.destroy();
+        return;
+      }
       const chunks: Buffer[] = [];
       let size = 0;
       res.on('data', (chunk: Buffer) => {
@@ -98,34 +136,38 @@ function singleRequest(url: URL, method: string, headers: Record<string, string>
         chunks.push(chunk);
       });
       res.on('error', (error: NodeJS.ErrnoException) => fail(new Error(describeNetworkError(error, timedOut, timeoutMs))));
+      res.on('aborted', () => fail(new Error('La connexion a été interrompue par le serveur.')));
       res.on('end', () => {
         if (settled) return;
-        try {
-          const raw = Buffer.concat(chunks);
-          const decoded = decompress(raw, res.headers['content-encoding'], maxBytes);
-          if (decoded.length > maxBytes) {
-            fail(new Error('La réponse du serveur est trop volumineuse.'));
-            return;
-          }
-          settled = true;
-          resolve({
-            status: res.statusCode ?? 0,
-            statusText: res.statusMessage ?? '',
-            headers: res.headers,
-            buffer: decoded,
-            text: decoded.toString('utf8'),
-            url: url.toString(),
+        const raw = Buffer.concat(chunks);
+        // Décompression asynchrone : les grosses réponses ne bloquent pas le processus principal.
+        decompress(raw, res.headers['content-encoding'], maxBytes)
+          .then((decoded) => {
+            if (settled) return;
+            if (decoded.length > maxBytes) {
+              fail(new Error('La réponse du serveur est trop volumineuse.'));
+              return;
+            }
+            settled = true;
+            clearTimeout(deadlineTimer);
+            resolve(makeResponse(res.statusCode ?? 0, res.statusMessage ?? '', res.headers, decoded, url.toString()));
+          })
+          .catch((error: unknown) => {
+            fail(error instanceof Error ? error : new Error('Lecture de la réponse impossible.'));
           });
-        } catch (error) {
-          fail(error instanceof Error ? error : new Error('Lecture de la réponse impossible.'));
-        }
       });
     });
 
     req.setTimeout(timeoutMs, () => {
       timedOut = true;
+      fail(timeoutError());
       req.destroy();
     });
+    deadlineTimer = setTimeout(() => {
+      timedOut = true;
+      fail(timeoutError());
+      req.destroy();
+    }, timeoutMs);
     req.on('error', (error: NodeJS.ErrnoException) => {
       fail(new Error(describeNetworkError(error, timedOut, timeoutMs)));
     });
@@ -151,6 +193,9 @@ export async function request(rawUrl: string, options: RequestOptions = {}): Pro
     Accept: 'application/json, text/plain, */*',
     ...(options.headers ?? {}),
   };
+  if (method !== 'HEAD' && !Object.keys(headers).some((key) => key.toLowerCase() === 'accept-encoding')) {
+    headers['Accept-Encoding'] = 'gzip, deflate, br';
+  }
 
   let body: Buffer | undefined;
   if (options.json !== undefined) {

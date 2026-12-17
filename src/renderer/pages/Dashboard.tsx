@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -139,7 +139,7 @@ function Onboarding({ onAdd }: { onAdd: (kind?: IntegrationKind) => void }) {
   );
 }
 
-export function Dashboard({
+export const Dashboard = memo(function Dashboard({
   integrations,
   snapshots,
   loading,
@@ -341,9 +341,9 @@ export function Dashboard({
                     integration={integration}
                     snapshot={snapshots[integration.id]}
                     refreshing={refreshing && !snapshots[integration.id]}
-                    onOpen={() => onOpenIntegration(integration.id)}
-                    onEdit={() => onEdit(integration)}
-                    onDelete={() => onDelete(integration)}
+                    onOpen={onOpenIntegration}
+                    onEdit={onEdit}
+                    onDelete={onDelete}
                   />
                 ))}
               </div>
@@ -439,4 +439,4 @@ export function Dashboard({
       )}
     </div>
   );
-}
+});
