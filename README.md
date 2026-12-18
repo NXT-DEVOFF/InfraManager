@@ -146,7 +146,7 @@ npm run icons
 npm run branding
 ```
 
-La commande `npm run build` produit `InfraManager-Setup-1.0.0.exe` (installateur) et `InfraManager-Portable-1.0.0.exe` (version portable) dans le dossier `release/`.
+La commande `npm run build` produit `InfraManager-Setup-1.0.0.exe` (installateur) et `InfraManager-Portable-1.0.0.exe` (version portable) dans le dossier `release/`. Ces deux fichiers sont aussi joints à la version 1.0.0 dans la section [Releases](https://github.com/NXT-DEVOFF/InfraManager/releases) du dépôt.
 
 ## Structure du projet
 
