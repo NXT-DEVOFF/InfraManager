@@ -180,4 +180,4 @@ scripts/       Scripts de développement, de build et de génération des images
 
 Développé par **Nexou** — Dev by Nexou. © 2026.
 
-Publié sous licence MIT (voir `package.json`). La bannière et le logo sont dans `assets/` (`banner.png`, `logo.png` et leurs sources SVG).
+Publié sous licence MIT (voir le fichier `LICENSE`). La bannière et le logo sont dans `assets/` (`banner.png`, `logo.png` et leurs sources SVG).
