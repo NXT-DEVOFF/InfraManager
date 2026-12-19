@@ -1,7 +1,7 @@
 {
   "name": "inframanager",
   "productName": "InfraManager",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Console de bureau pour gérer Proxmox, panneaux de jeux, VPS, Docker, bots Discord et services HTTP.",
   "author": "Nexou",
   "license": "MIT",

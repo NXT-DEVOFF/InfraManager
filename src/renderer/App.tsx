@@ -529,7 +529,7 @@ export function App() {
         totalIntegrations={integrations.length}
         onlineCount={onlineCount}
         offlineCount={problemCount}
-        version={appInfo?.version ?? '1.0.0'}
+        version={appInfo?.version ?? '1.0.1'}
         onNavigate={navigateRoot}
       />
 
