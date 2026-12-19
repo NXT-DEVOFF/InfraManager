@@ -27,6 +27,16 @@ InfraManager est une application de bureau Windows construite avec Electron, Rea
 
 L’application fonctionne en local. Elle se connecte directement aux API de vos services, sans compte en ligne ni serveur intermédiaire. Les clés, jetons et mots de passe restent chiffrés sur votre PC.
 
+## Aperçu
+
+<p align="center">
+  <img src="assets/screenshot-overview.png" alt="Capture d’écran d’InfraManager : la Vue d’ensemble au premier lancement" width="100%" />
+</p>
+
+<p align="center">
+  <em>Vue d’ensemble au premier lancement, avec un dossier de données vide.</em>
+</p>
+
 ## Ce que fait InfraManager
 
 | Domaine | Ce qu’InfraManager affiche | Ce que vous pouvez faire |
@@ -157,7 +167,7 @@ src/
   preload/     Pont IPC sécurisé exposé à l’interface
   renderer/    Interface React : pages, composants, styles et catalogue des services
   shared/      Types partagés et définitions des permissions Discord
-assets/        Bannière et logo du projet (PNG et sources SVG)
+assets/        Bannière, logo et capture d’écran du projet
 build/         Icônes de l’application et ressources electron-builder
 scripts/       Scripts de développement, de build et de génération des images
 ```
