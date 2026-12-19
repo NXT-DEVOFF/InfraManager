@@ -1367,6 +1367,11 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 .ssh-terminal-host .xterm { height: 100%; padding: 2px; }
 .ssh-terminal-host .xterm-viewport { background-color: transparent !important; }
 .ssh-terminal-host .xterm-screen { outline: none; }
+.terminal-menu { position: fixed; z-index: 1100; min-width: 186px; padding: 5px; display: flex; flex-direction: column; gap: 2px; border-radius: 11px; background: #1A1A1E; border: 1px solid rgba(255, 255, 255, 0.11); box-shadow: 0 18px 40px -12px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.05); font-family: "Manrope Variable", sans-serif; }
+.terminal-menu-item { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 9px; border: 0; border-radius: 7px; background: transparent; color: #E4E4E7; font-family: inherit; font-size: 11.5px; font-weight: 600; text-align: left; cursor: pointer; }
+.terminal-menu-item:hover, .terminal-menu-item:focus-visible { background: rgba(229, 72, 77, 0.16); color: #FFFFFF; outline: none; }
+.terminal-menu-item svg { color: #F08A8E; flex-shrink: 0; }
+.terminal-menu-shortcut { margin-left: auto; padding-left: 14px; font-family: "JetBrains Mono Variable", Consolas, monospace; font-size: 9.5px; font-weight: 500; color: #8A8A8A; }
 
 /* ---------- Boot, fallbacks, floating button ---------- */
 .app-boot { height: 100vh; display: flex; align-items: center; justify-content: center; background: radial-gradient(800px 500px at 50% 20%, rgba(229,72,77, 0.16), transparent 65%), #09090B; }

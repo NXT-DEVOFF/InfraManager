@@ -54,6 +54,7 @@ const bridge: InfraBridge = {
   openExternal: (url: string) => invoke<void>('app:openExternal', url),
   openDataDir: () => invoke<void>('app:openDataDir'),
   copyText: (text: string) => invoke<void>('app:copyText', text),
+  readClipboardText: () => invoke<string>('app:readClipboardText'),
 
   openServerConsole: (integrationId: string, serverId: string) => invoke<OpenConsoleResult>('console:open', integrationId, serverId),
   closeServerConsole: (integrationId: string, serverId: string) => invoke<void>('console:close', integrationId, serverId),

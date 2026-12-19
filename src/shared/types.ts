@@ -672,6 +672,7 @@ export interface InfraBridge {
   openExternal(url: string): Promise<void>;
   openDataDir(): Promise<void>;
   copyText(text: string): Promise<void>;
+  readClipboardText(): Promise<string>;
   openServerConsole(integrationId: string, serverId: string): Promise<OpenConsoleResult>;
   closeServerConsole(integrationId: string, serverId: string): Promise<void>;
   sendServerCommand(integrationId: string, serverId: string, command: string): Promise<ActionResponse>;

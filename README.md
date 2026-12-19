@@ -92,7 +92,7 @@ La **Vue d’ensemble** affiche le nombre d’intégrations, les ressources pilo
 Les actions passent par le processus principal, qui appelle l’API du service concerné. Les actions sensibles (arrêt, redémarrage, suppression, bannissement…) demandent une confirmation. Les actions de pilotage, de déploiement et de sauvegarde sont inscrites dans le **Journal d’activité** ; les actions Discord sont aussi envoyées au journal d’audit Discord quand l’action le permet.
 
 - **Consoles de jeux** : Pterodactyl utilise une console en direct par WebSocket ; Calagopus et FeatherPanel lisent les journaux et envoient les commandes par leur API.
-- **Terminal SSH** : le terminal interactif s’ouvre dans une fenêtre dédiée et se connecte directement au serveur.
+- **Terminal SSH** : le terminal interactif s’ouvre dans une fenêtre dédiée et se connecte directement au serveur. Les commandes se collent avec `Ctrl+V`, `Ctrl+Maj+V`, `Maj+Inser` ou un clic droit.
 - **Discord** : le bot est piloté avec l’API REST Discord. L’onglet **Diagnostic** vérifie le jeton, les autorisations du serveur, les permissions par salon et la hiérarchie des rôles.
 
 ### 4. Déployer et sauvegarder

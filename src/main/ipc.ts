@@ -257,6 +257,12 @@ export function registerIpc(deps: IpcDependencies): void {
     return null;
   });
 
+  register('app:readClipboardText', async () => {
+    const text = await clipboard.readText();
+    if (text.length > 1_000_000) throw new Error('Le texte du presse-papiers est trop volumineux (1 000 000 caractères maximum).');
+    return text;
+  });
+
   register('console:open', async (rawIntegrationId: unknown, rawServerId: unknown) => {
     const integrationId = asString(rawIntegrationId, 'Identifiant d’intégration');
     const serverId = asString(rawServerId, 'Identifiant de serveur');
